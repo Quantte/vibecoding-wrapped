@@ -1,12 +1,25 @@
 # Vibecoding Wrapped
 
-A year-in-review page for your work with coding agents. One script reads the local history of Claude Code and Codex and builds a single HTML page with slides: tokens, models, projects, hours, streaks, tools, commits, prompts and an API-price estimate.
+A Spotify-Wrapped-style story about your work with coding agents. One script reads the local history of Claude Code and Codex and builds a single HTML page: animated slides that play one after another, with tokens, models, projects, your hours, streaks, tools, commits, prompts, an API-price estimate and your vibecoder type at the end.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/alllexey-dev/vibecoding-wrapped/main/wrapped.py | python3
 ```
 
-The page is written to `./wrapped.html` and opened in the browser. Scroll or use the arrow keys.
+The page is written to `./wrapped.html` and opened in the browser. Slides advance on their own; tap or click the right side to go on, the left side to go back, hold to pause. Arrow keys and space work too.
+
+On a landscape screen the slides fill the whole window, two columns side by side. The switch in the top left corner turns the page into a 9:16 story, like on a phone, and back; the choice is remembered. On a phone the page is always a story.
+
+## Everyone gets a different story
+
+The deck is assembled from the data, so two people do not see the same thing:
+
+- Slides appear only when there is something to show: the Claude Code vs Codex split needs both, the money slide needs cost records, manners need enough prompts.
+- Each slide has several versions. A night owl and an early bird get different clock slides, a one-model loyalist and a model hopper get different model slides, a builder and a cleaner get different code slides, and so on.
+- The finale picks one of eight vibecoder types from three traits (delegating to subagents or working solo, short or long prompts, day or night) and adds badges such as "Marathon runner" or "Commit machine" from a list of eighteen.
+- Colours, backgrounds and transitions are shuffled by a seed taken from the numbers, so the same history always gives the same deck.
+
+The last slide has a card with the main numbers and a button that saves it as a picture. Every slide carries the repository address, so a screenshot always says where it came from.
 
 Everything is computed on your machine. The script makes no network requests and has no dependencies beyond Python 3.9+. The page itself is in Russian.
 

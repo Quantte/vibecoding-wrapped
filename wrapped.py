@@ -660,6 +660,8 @@ def build(args):
         'models': sorted(([k, v[0], v[1], v[2], v[3]] for k, v in agg.models.items()), key=lambda x: -x[1])[:8],
         'projects': sorted(([k, v[0], v[1], len(v[2])] for k, v in agg.projects.items()), key=lambda x: -x[1])[:8],
         'project_count': len(agg.projects),
+        'model_count': len(agg.models),
+        'exts_total': sum(agg.exts.values()),
         'days': {d: v for d, v in days.items()},
         'hours': agg.hours, 'weekdays': agg.weekdays,
         'streak': streak(d for d, v in days.items() if v[2]),
@@ -715,7 +717,7 @@ TEMPLATE = r'''<!doctype html>
 <html lang="ru">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Vibecoding Wrapped</title>
 <style>
   :root {
@@ -723,375 +725,860 @@ TEMPLATE = r'''<!doctype html>
     --orange: #ff6b2c; --yellow: #ffd23d; --violet: #7a3cff; --mint: #19d38a;
   }
   * { box-sizing: border-box; margin: 0; }
-  html { scroll-snap-type: y mandatory; scroll-behavior: smooth; background: var(--ink); }
+  html, body { height: 100%; overflow: hidden; background: #050507; }
   body {
+    display: grid; place-items: center;
     font-family: "SF Pro Display", -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
-    color: var(--paper); -webkit-font-smoothing: antialiased; font-feature-settings: "tnum";
+    -webkit-font-smoothing: antialiased; font-feature-settings: "tnum";
   }
+  .backdrop { position: fixed; inset: -20%; background: var(--bg, #0b0b0f); filter: blur(90px); opacity: .32; transition: background 1s; }
+
+  /* The stage is a 9:16 story or the whole window. Every length inside is a multiple of --u, so a slide scales as one piece. */
+  .stage {
+    position: relative; width: min(100vw, calc(100svh * 9 / 16)); height: 100svh; container-type: size;
+    overflow: hidden; background: var(--ink); color: var(--fg, var(--paper)); --u: 1cqw;
+    user-select: none; -webkit-user-select: none; touch-action: manipulation; cursor: pointer;
+  }
+  @media (min-width: 700px) {
+    .stage { height: min(calc(100svh - 32px), 980px); width: calc(min(calc(100svh - 32px), 980px) * 9 / 16); border-radius: 28px; box-shadow: 0 40px 120px rgba(0,0,0,.6); }
+  }
+
+  .stage.wide { width: 100vw; height: 100svh; border-radius: 0; box-shadow: none; --u: min(.505cqw, .9cqh); }
   .slide {
-    position: relative; min-height: 100svh; scroll-snap-align: start; overflow: hidden;
-    display: flex; align-items: center; justify-content: center;
-    padding: clamp(44px, 6vh, 96px) clamp(20px, 6vw, 80px) clamp(28px, 5vh, 72px);
-    background: var(--bg); color: var(--fg);
+    position: absolute; inset: 0; display: none; flex-direction: column; justify-content: center;
+    padding: calc(15 * var(--u)) calc(8 * var(--u)) calc(13 * var(--u)); background: var(--bg); color: var(--fg); overflow: hidden;
   }
-  .slide::before, .slide::after {
-    content: ""; position: absolute; pointer-events: none; border-radius: 50%;
+  .slide.active, .slide.leaving { display: flex; }
+  .slide.active { z-index: 2; animation: .75s cubic-bezier(.2,.8,.2,1) both; }
+  .slide.leaving { z-index: 1; }
+  .slide.e-up.active { animation-name: e-up; }
+  .slide.e-left.active { animation-name: e-left; }
+  .slide.e-circle.active { animation-name: e-circle; }
+  .slide.e-zoom.active { animation-name: e-zoom; }
+  .slide.e-back.active { animation-name: e-back; }
+  @keyframes e-up { from { transform: translateY(100%); } }
+  @keyframes e-left { from { transform: translateX(100%); } }
+  @keyframes e-back { from { transform: translateX(-100%); } }
+  @keyframes e-circle { from { clip-path: circle(0% at 82% 88%); } to { clip-path: circle(160% at 82% 88%); } }
+  @keyframes e-zoom { from { transform: scale(1.3); opacity: 0; } }
+  .in { position: relative; z-index: 1; }
+  .slide.mid .in { text-align: center; }
+
+  .hd, .bd { display: contents; }
+  .wide .slide { padding: calc(11 * var(--u)) calc(12 * var(--u)) calc(10 * var(--u)); }
+  .wide .in { width: 100%; margin: 0 auto; }
+  .wide .in.cols { display: grid; grid-template-columns: repeat(2, minmax(0, calc(84 * var(--u)))); gap: 0 calc(14 * var(--u)); justify-content: center; align-items: center; }
+  .wide .hd, .wide .bd { display: block; min-width: 0; }
+  .wide .bd > :first-child { margin-top: 0; }
+  .wide .in.solo { max-width: calc(124 * var(--u)); }
+  .wide .tease { font-size: calc(12 * var(--u)); }
+  .wide .recs { grid-template-columns: 1fr 1fr; gap: calc(8 * var(--u)) calc(10 * var(--u)); }
+  .wide .bd .sub { margin-top: calc(4 * var(--u)); }
+  .wide .fin .in.cols { grid-template-columns: minmax(0, calc(122 * var(--u))) minmax(0, calc(42 * var(--u))); gap: 0 calc(8 * var(--u)); }
+  .wide .fin .card { padding: calc(5 * var(--u)) calc(6 * var(--u)); }
+  .wide .fin .card .stats { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: calc(1.6 * var(--u)); margin-top: calc(3.4 * var(--u)); }
+  .wide .fin .card .stat { padding: calc(2.2 * var(--u)); }
+  .wide .fin .card .stat .n { font-size: calc(4.3 * var(--u)); }
+  .wide .fin .card .chip { font-size: calc(2.8 * var(--u)); }
+  .wide .fin .card .foot { margin-top: calc(3.4 * var(--u)); }
+  .wide .fin .btns { flex-direction: column; }
+  .wide .slide.bleed { flex-direction: row; padding: 0; }
+  .wide .half, .wide .half:first-child, .wide .half:last-child { padding: 0 calc(12 * var(--u)); }
+
+  /* entrance animations for pieces of a slide; --d is the delay */
+  .a { animation: .7s cubic-bezier(.2,.8,.2,1) both; animation-delay: var(--d, 0s); }
+  .rise { animation-name: rise; }
+  .pop { animation-name: pop; animation-timing-function: cubic-bezier(.3,1.7,.5,1); }
+  .slam { animation-name: slam; animation-duration: .55s; }
+  .wipe { animation-name: wipe; animation-duration: .9s; }
+  @keyframes rise { from { opacity: 0; transform: translateY(calc(7 * var(--u))); } }
+  @keyframes pop { from { opacity: 0; transform: scale(.4); } }
+  @keyframes slam { from { opacity: 0; transform: scale(2.6); filter: blur(calc(2 * var(--u))); } 60% { opacity: 1; } }
+  @keyframes wipe { from { clip-path: inset(0 100% 0 0); } to { clip-path: inset(0 0 0 0); } }
+  .tease {
+    position: absolute; inset: 0; z-index: 3; display: grid; place-items: center; padding: calc(10 * var(--u)); text-align: center;
+    font-size: calc(9.4 * var(--u)); font-weight: 900; letter-spacing: -.035em; line-height: 1.06; pointer-events: none;
+    animation: tease 2.1s cubic-bezier(.2,.8,.2,1) both;
   }
-  .slide::before {
-    width: 70vmax; height: 70vmax; right: -28vmax; top: -30vmax;
-    background: repeating-radial-gradient(circle, var(--ac) 0 2.2vmax, transparent 2.2vmax 4.4vmax); opacity: .16;
-  }
-  .slide::after {
-    width: 34vmax; height: 34vmax; left: -14vmax; bottom: -16vmax; background: var(--ac); opacity: .18;
-  }
-  .slide:nth-child(even)::before { right: auto; left: -30vmax; top: auto; bottom: -34vmax; }
-  .slide:nth-child(even)::after { left: auto; right: -12vmax; bottom: auto; top: -14vmax; }
-  .in { position: relative; z-index: 1; width: 100%; max-width: 980px; }
-  .in > * { transition: opacity .7s ease, transform .7s cubic-bezier(.2,.8,.2,1); }
-  .slide:not(.on) .in > * { opacity: 0; transform: translateY(26px); }
-  .slide.on .in > *:nth-child(2) { transition-delay: .08s; }
-  .slide.on .in > *:nth-child(3) { transition-delay: .16s; }
-  .slide.on .in > *:nth-child(4) { transition-delay: .24s; }
-  .slide.on .in > *:nth-child(5) { transition-delay: .32s; }
-  .slide.on .in > *:nth-child(n+6) { transition-delay: .4s; }
+  @keyframes tease { 0% { opacity: 0; transform: scale(.8); } 16% { opacity: 1; transform: none; } 78% { opacity: 1; transform: none; } 100% { opacity: 0; transform: scale(1.12) translateY(calc(-8 * var(--u))); } }
+  .paused *, .paused *::before, .paused *::after { animation-play-state: paused !important; }
 
-  .kicker { font-size: clamp(15px, 2.1vw, 22px); font-weight: 700; letter-spacing: .02em; text-transform: uppercase; opacity: .78; }
-  .huge { font-size: clamp(64px, min(15vw, 21vh), 190px); font-weight: 900; line-height: .92; letter-spacing: -.05em; margin: .08em 0 .04em -.04em; }
-  .big { font-size: clamp(40px, min(8.4vw, 13vh), 104px); font-weight: 900; line-height: .96; letter-spacing: -.04em; margin: .1em 0; overflow-wrap: anywhere; }
-  .unit { font-size: clamp(24px, 4.4vw, 52px); font-weight: 800; letter-spacing: -.02em; }
-  .lead { font-size: clamp(18px, 2.5vw, 28px); font-weight: 600; line-height: 1.3; max-width: 30em; margin-top: .9em; }
-  .lead b, .note b { font-weight: 900; }
-  .note { font-size: clamp(14px, 1.6vw, 17px); line-height: 1.45; opacity: .72; margin-top: 1.4em; max-width: 44em; }
-  .mark { background: var(--ac); color: var(--on); padding: 0 .22em; border-radius: .18em; box-decoration-break: clone; -webkit-box-decoration-break: clone; }
+  /* typography */
+  .kicker { font-size: calc(4.2 * var(--u)); font-weight: 800; text-transform: uppercase; letter-spacing: .04em; opacity: .8; }
+  .num { font-size: calc(var(--fs) * calc(1 * var(--u))); font-weight: 900; letter-spacing: -.055em; line-height: .92; margin: calc(2 * var(--u)) 0 calc(1 * var(--u)); white-space: nowrap; }
+  .unit { font-size: calc(7.6 * var(--u)); font-weight: 900; letter-spacing: -.03em; line-height: 1.02; }
+  .name { font-size: calc(var(--fs) * calc(1 * var(--u))); font-weight: 900; letter-spacing: -.045em; line-height: .98; margin: calc(2 * var(--u)) 0; overflow-wrap: anywhere; }
+  .title { font-size: calc(21 * var(--u)); font-weight: 900; letter-spacing: -.055em; line-height: .96; margin: calc(3 * var(--u)) 0 0 calc(-.6 * var(--u)); }
+  .title span { display: inline-block; }
+  .lead { font-size: calc(5.4 * var(--u)); font-weight: 700; line-height: 1.24; margin-top: calc(5 * var(--u)); }
+  .lead b { font-weight: 900; }
+  .note { font-size: calc(3.5 * var(--u)); font-weight: 600; line-height: 1.4; opacity: .72; margin-top: calc(4 * var(--u)); }
+  .hl { background: var(--ac); color: var(--on); padding: 0 calc(1.6 * var(--u)); border-radius: calc(2 * var(--u)); display: inline-block; }
+  .sub { font-size: calc(3.4 * var(--u)); font-weight: 800; text-transform: uppercase; letter-spacing: .06em; opacity: .7; margin-top: calc(5.5 * var(--u)); }
 
-  .bars { display: grid; gap: clamp(8px, 1.3vh, 14px); margin-top: clamp(20px, 3.4vh, 36px); }
-  .bar { display: grid; grid-template-columns: minmax(90px, 30%) 1fr auto; gap: 14px; align-items: center; font-size: clamp(14px, 1.8vw, 19px); font-weight: 700; }
-  .bar .name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .bar .track { height: clamp(14px, 2.4vh, 24px); border-radius: 99px; background: color-mix(in srgb, var(--fg) 14%, transparent); overflow: hidden; }
-  .bar .fill { height: 100%; width: 0; border-radius: 99px; background: var(--ac); transition: width 1.1s cubic-bezier(.2,.8,.2,1) .25s; }
-  .bar:first-child .fill { background: var(--fg); }
-  .slide.on .bar .fill { width: var(--w); }
-  .bar .val { min-width: 5.2em; text-align: right; opacity: .85; }
-  .bar .tag { font-size: .68em; font-weight: 800; padding: .1em .5em; border-radius: 99px; border: 1.5px solid currentColor; margin-left: .5em; opacity: .7; vertical-align: .1em; }
+  /* ranked list, revealed from the bottom up */
+  .rows { display: grid; gap: calc(2.2 * var(--u)); margin-top: calc(6 * var(--u)); }
+  .row { position: relative; overflow: hidden; display: grid; grid-template-columns: calc(6 * var(--u)) 1fr auto; align-items: center; gap: calc(3 * var(--u));
+         font-size: calc(4.6 * var(--u)); font-weight: 800; padding: calc(2.8 * var(--u)) calc(3.6 * var(--u)); border-radius: calc(4 * var(--u)); background: color-mix(in srgb, var(--fg) 10%, transparent); }
+  .row > * { position: relative; }
+  .row .rk { opacity: .55; font-size: calc(3.8 * var(--u)); }
+  .row .nm { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .row .nm small { font-size: .62em; font-weight: 800; padding: .1em .55em; border-radius: 99px; border: calc(.4 * var(--u)) solid currentColor; margin-left: .6em; opacity: .7; vertical-align: .15em; }
+  .row .vl { opacity: .85; }
+  .row .bar { position: absolute; inset: 0; width: var(--w); background: color-mix(in srgb, var(--fg) 16%, transparent); transform-origin: left;
+              animation: growx 1s cubic-bezier(.2,.8,.2,1) both; animation-delay: calc(var(--d) + .25s); }
+  .row.top { background: var(--ac); color: var(--on); }
+  .row.top .bar { background: color-mix(in srgb, var(--on) 18%, transparent); }
+  @keyframes growx { from { transform: scaleX(0); } }
 
-  .seg { display: flex; height: clamp(26px, 4.6vh, 44px); border-radius: 12px; overflow: hidden; margin-top: clamp(22px, 4vh, 40px); gap: 3px; }
-  .seg i { display: block; min-width: 5px; flex: var(--f) 1 0; }
-  .legend { display: flex; flex-wrap: wrap; gap: 8px 22px; margin-top: 12px; font-size: clamp(13px, 1.5vw, 16px); font-weight: 700; }
-  .legend span::before { content: ""; display: inline-block; width: .8em; height: .8em; border-radius: 3px; background: var(--c); margin-right: .45em; vertical-align: -.05em; }
+  .chips { display: flex; flex-wrap: wrap; gap: calc(2 * var(--u)); margin-top: calc(3 * var(--u)); }
+  .mid .chips { justify-content: center; }
+  .chip { font-size: calc(4 * var(--u)); font-weight: 800; padding: calc(1.3 * var(--u)) calc(3.2 * var(--u)); border-radius: 99px; border: calc(.5 * var(--u)) solid currentColor; white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+  .chip small { font-weight: 700; opacity: .65; margin-left: calc(1.2 * var(--u)); font-size: .82em; }
+  .chip.hot { background: var(--fg); color: var(--bg); border-color: var(--fg); }
 
-  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: clamp(10px, 1.6vw, 18px); margin-top: clamp(20px, 3.4vh, 36px); }
-  .cell { border-radius: 20px; padding: clamp(14px, 2vw, 22px); background: color-mix(in srgb, var(--fg) 9%, transparent); }
-  .cell .n { font-size: clamp(28px, 4.4vw, 50px); font-weight: 900; letter-spacing: -.03em; line-height: 1.05; overflow-wrap: break-word; }
-  .cell .l { font-size: clamp(13px, 1.5vw, 16px); font-weight: 600; opacity: .78; margin-top: .5em; line-height: 1.3; }
-  .cell.hot { background: var(--ac); color: var(--on); }
+  .stats { display: grid; grid-template-columns: 1fr 1fr; gap: calc(2.6 * var(--u)); margin-top: calc(5 * var(--u)); }
+  .stat { border-radius: calc(5 * var(--u)); padding: calc(4 * var(--u)); background: color-mix(in srgb, var(--fg) 10%, transparent); }
+  .stat .n { font-size: calc(9 * var(--u)); font-weight: 900; letter-spacing: -.035em; line-height: 1; white-space: nowrap; }
+  .stat .l { font-size: calc(3.5 * var(--u)); font-weight: 700; opacity: .82; margin-top: calc(1.6 * var(--u)); line-height: 1.25; }
+  .stat.hot { background: var(--ac); color: var(--on); }
+  .stat.wide { grid-column: 1 / -1; }
 
-  .chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: clamp(16px, 2.6vh, 26px); }
-  .chip { font-size: clamp(14px, 1.8vw, 19px); font-weight: 800; padding: .34em .8em; border-radius: 99px; border: 2px solid currentColor; }
-  .chip small { font-weight: 700; opacity: .65; margin-left: .35em; font-size: .82em; }
-  .chip:first-child { background: var(--fg); color: var(--bg); border-color: var(--fg); }
-  .two { display: grid; grid-template-columns: 1fr 1fr; gap: 0 clamp(16px, 3vw, 36px); }
-  .sub { font-size: clamp(13px, 1.5vw, 16px); font-weight: 800; text-transform: uppercase; letter-spacing: .06em; opacity: .7; margin-top: clamp(20px, 3.2vh, 34px); }
+  .seg { display: flex; height: calc(7 * var(--u)); border-radius: calc(2.4 * var(--u)); overflow: hidden; gap: calc(.6 * var(--u)); margin-top: calc(5 * var(--u)); }
+  .seg i { display: block; flex: var(--f) 1 0; min-width: calc(1.2 * var(--u)); }
+  .legend { display: flex; flex-wrap: wrap; gap: calc(1 * var(--u)) calc(4 * var(--u)); margin-top: calc(2.4 * var(--u)); font-size: calc(3.3 * var(--u)); font-weight: 700; }
+  .legend span::before { content: ""; display: inline-block; width: .8em; height: .8em; border-radius: 25%; background: var(--c); margin-right: .45em; vertical-align: -.05em; }
 
-  .vs { display: grid; grid-template-columns: 1fr 1fr; gap: clamp(12px, 2.4vw, 28px); margin-top: clamp(18px, 3vh, 32px); }
-  .vs > div { border-radius: 24px; padding: clamp(16px, 2.6vw, 30px); background: color-mix(in srgb, var(--fg) 10%, transparent); }
-  .vs > div.win { background: var(--ac); color: var(--on); }
-  .vs h3 { font-size: clamp(20px, 3vw, 34px); font-weight: 900; letter-spacing: -.02em; }
-  .vs .pct { font-size: clamp(48px, 9vw, 112px); font-weight: 900; letter-spacing: -.05em; line-height: 1; margin: .1em 0; }
-  .vs dl { display: grid; grid-template-columns: 1fr auto; gap: 6px 12px; font-size: clamp(13px, 1.6vw, 17px); font-weight: 700; margin-top: 10px; }
-  .vs dt { opacity: .75; } .vs dd { text-align: right; font-weight: 900; }
+  .cal { display: grid; grid-auto-flow: column; grid-template-rows: repeat(7, auto); gap: var(--g); margin-top: calc(6 * var(--u)); justify-content: start; }
+  .cal i { display: block; width: var(--c); height: var(--c); border-radius: 24%; background: var(--fg); opacity: var(--o);
+           animation: calpop .45s cubic-bezier(.3,1.6,.5,1) both; animation-delay: calc(var(--d0) + var(--i) * 7ms); }
+  .cal i.none { opacity: .08; }
+  @keyframes calpop { from { transform: scale(0); } }
 
-  .clock { display: grid; grid-template-columns: repeat(24, 1fr); gap: clamp(2px, .5vw, 6px); align-items: end; height: clamp(110px, 22vh, 200px); margin-top: clamp(20px, 3.4vh, 36px); }
-  .clock i { display: block; height: 0; border-radius: 6px 6px 2px 2px; background: color-mix(in srgb, var(--fg) 34%, transparent); transition: height .9s cubic-bezier(.2,.8,.2,1); transition-delay: calc(var(--i) * 18ms + .2s); }
-  .clock i.peak { background: var(--ac); }
-  .slide.on .clock i { height: var(--h); }
-  .axis { display: grid; grid-template-columns: repeat(24, 1fr); gap: clamp(2px, .5vw, 6px); font-size: 12px; font-weight: 700; opacity: .65; margin-top: 6px; text-align: center; }
-  .week { display: grid; grid-template-columns: repeat(7, 1fr); gap: 8px; margin-top: clamp(16px, 2.6vh, 26px); }
-  .week div { text-align: center; font-size: clamp(12px, 1.5vw, 15px); font-weight: 800; }
-  .week i { display: block; height: clamp(26px, 4.4vh, 42px); border-radius: 10px; background: var(--ac); opacity: var(--o); margin-bottom: 6px; }
+  .dial { position: relative; width: calc(74 * var(--u)); height: calc(74 * var(--u)); margin: calc(7 * var(--u)) auto 0; }
+  .dial i { position: absolute; left: 50%; bottom: 50%; width: calc(3.6 * var(--u)); margin-left: calc(-1.8 * var(--u)); border-radius: calc(2 * var(--u));
+            height: calc(calc(2.5 * var(--u)) + var(--h) * calc(19 * var(--u))); background: color-mix(in srgb, var(--fg) 34%, transparent);
+            transform-origin: bottom center; transform: rotate(calc(var(--i) * 15deg)) translateY(calc(-15 * var(--u)));
+            animation: dialgrow .8s cubic-bezier(.2,.8,.2,1) both; animation-delay: calc(var(--d0) + var(--i) * 35ms); }
+  .dial i.peak { background: var(--ac); }
+  @keyframes dialgrow { from { height: 0; } }
+  .dial .c { position: absolute; inset: 0; display: grid; place-items: center; font-size: calc(8 * var(--u)); font-weight: 900; letter-spacing: -.04em; }
+  .dial u { position: absolute; font-size: calc(3.2 * var(--u)); font-weight: 800; opacity: .6; text-decoration: none; animation: appear .5s var(--d0, 0s) both; }
+  @keyframes appear { from { opacity: 0; } }
+  .dial u:nth-of-type(1) { top: calc(-4.5 * var(--u)); left: 50%; transform: translateX(-50%); }
+  .dial u:nth-of-type(2) { right: calc(-4.5 * var(--u)); top: 50%; transform: translateY(-50%); }
+  .dial u:nth-of-type(3) { bottom: calc(-4.5 * var(--u)); left: 50%; transform: translateX(-50%); }
+  .dial u:nth-of-type(4) { left: calc(-5.5 * var(--u)); top: 50%; transform: translateY(-50%); }
 
-  .cal { display: grid; grid-auto-flow: column; grid-template-rows: repeat(7, 1fr); gap: clamp(2px, .4vw, 5px); margin-top: clamp(18px, 3vh, 32px); width: 100%; max-width: 760px; }
-  .cal i { display: block; aspect-ratio: 1; border-radius: 22%; background: var(--fg); opacity: var(--o); }
-  .cal i.none { opacity: .07; }
+  /* two sources fighting for the screen */
+  .slide.bleed { padding: 0; justify-content: stretch; }
+  .half { flex: 1 1 0; min-height: 0; padding: 0 calc(8 * var(--u)); display: flex; flex-direction: column; justify-content: center; overflow: hidden;
+          animation: halfgrow 1.5s cubic-bezier(.3,.9,.2,1) both; animation-delay: 2.6s; }
+  .half:first-child { padding-top: calc(9 * var(--u)); }
+  .half:last-child { padding-bottom: calc(9 * var(--u)); }
+  .half.win { background: var(--ac); color: var(--on); }
+  @keyframes halfgrow { from { flex-grow: 1; } to { flex-grow: var(--grow); } }
+  .half .pc { font-size: calc(22 * var(--u)); font-weight: 900; letter-spacing: -.06em; line-height: .9; }
+  .half .who { font-size: calc(6 * var(--u)); font-weight: 900; letter-spacing: -.02em; }
+  .half .more { font-size: calc(3.6 * var(--u)); font-weight: 700; opacity: .8; margin-top: calc(1.6 * var(--u)); line-height: 1.35; }
 
-  .records { display: grid; gap: clamp(12px, 2vh, 20px); margin-top: clamp(18px, 3vh, 30px); }
-  .rec { border-left: 6px solid var(--ac); padding-left: clamp(14px, 2vw, 22px); }
-  .rec .t { font-size: clamp(13px, 1.5vw, 16px); font-weight: 800; text-transform: uppercase; letter-spacing: .06em; opacity: .7; }
-  .rec .v { font-size: clamp(26px, 4.6vw, 54px); font-weight: 900; letter-spacing: -.03em; line-height: 1.05; margin: .12em 0; }
-  .rec .d { font-size: clamp(14px, 1.8vw, 19px); font-weight: 600; opacity: .85; }
+  .duo { display: flex; align-items: flex-end; justify-content: center; gap: calc(5 * var(--u)); margin-top: calc(7 * var(--u)); min-height: calc(46 * var(--u)); }
+  .orb { text-align: center; font-size: calc(3.8 * var(--u)); font-weight: 800; }
+  .orb i { display: grid; place-items: center; width: var(--s); height: var(--s); border-radius: 50%; margin: 0 auto calc(2.4 * var(--u));
+           font-style: normal; font-size: calc(var(--s) * .34); font-weight: 900; letter-spacing: -.04em; background: var(--fg); color: var(--bg); }
+  .orb.hot i { background: var(--ac); color: var(--on); }
 
-  .card { border-radius: 32px; padding: clamp(22px, 4vw, 44px); background: linear-gradient(140deg, var(--violet), var(--blue) 45%, var(--pink) 110%); color: #fff; box-shadow: 0 30px 80px rgba(0,0,0,.5); }
-  .card h2 { font-size: clamp(30px, 5.6vw, 64px); font-weight: 900; letter-spacing: -.04em; line-height: 1; }
-  .card .who { font-size: clamp(15px, 2vw, 21px); font-weight: 700; opacity: .9; margin-top: .6em; }
-  .card .grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  .card .cell .n { font-size: clamp(20px, 2.9vw, 34px); }
-  .card .cell { background: rgba(255,255,255,.14); }
-  .card .foot { font-size: 13px; font-weight: 700; opacity: .75; margin-top: 18px; display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+  .pm { font-size: calc(var(--fs) * calc(1 * var(--u))); font-weight: 900; letter-spacing: -.05em; line-height: .95; white-space: nowrap; }
+  .pm.minus { opacity: .55; }
+  .recs { display: grid; gap: calc(6 * var(--u)); margin-top: calc(7 * var(--u)); }
+  .rec { border-left: calc(1.4 * var(--u)) solid var(--ac); padding-left: calc(4 * var(--u)); }
+  .rec .t { font-size: calc(3.4 * var(--u)); font-weight: 800; text-transform: uppercase; letter-spacing: .06em; opacity: .7; }
+  .rec .v { font-size: calc(11 * var(--u)); font-weight: 900; letter-spacing: -.04em; line-height: 1.02; margin: calc(1 * var(--u)) 0; }
+  .rec .d { font-size: calc(4 * var(--u)); font-weight: 700; opacity: .85; line-height: 1.25; overflow-wrap: break-word; }
 
-  .progress { position: fixed; z-index: 5; top: 12px; left: 12px; right: 12px; display: flex; gap: 4px; mix-blend-mode: difference; }
-  .progress i { flex: 1; height: 4px; border-radius: 4px; background: #fff; opacity: .28; transition: opacity .3s; cursor: pointer; }
-  .progress i.done { opacity: .95; }
-  .hint { margin-top: clamp(28px, 6vh, 60px); font-size: 14px; font-weight: 700; opacity: .6; animation: bob 1.8s ease-in-out infinite; }
-  @keyframes bob { 50% { transform: translateY(6px); } }
-  @media (max-width: 560px) {
-    .bar { grid-template-columns: minmax(70px, 34%) 1fr auto; gap: 8px; }
-    .bar .val { min-width: 0; }
-    html { scroll-snap-type: y proximity; }
-    .vs, .two { grid-template-columns: 1fr; }
-    .card .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-    .axis span:nth-child(odd) { visibility: hidden; }
-  }
-  @media (prefers-reduced-motion: reduce) {
-    html { scroll-behavior: auto; }
-    .in > *, .bar .fill, .clock i { transition: none !important; }
-    .hint { animation: none; }
-  }
+  .card { border-radius: calc(7 * var(--u)); padding: calc(6 * var(--u)); background: linear-gradient(150deg, var(--violet), var(--blue) 48%, var(--pink) 112%); color: #fff; box-shadow: 0 calc(6 * var(--u)) calc(16 * var(--u)) rgba(0,0,0,.45); }
+  .card h2 { font-size: calc(9 * var(--u)); font-weight: 900; letter-spacing: -.04em; line-height: 1; }
+  .card .stats { gap: calc(2 * var(--u)); margin-top: calc(4 * var(--u)); }
+  .card .stat { background: rgba(255,255,255,.15); padding: calc(3.2 * var(--u)); border-radius: calc(4 * var(--u)); }
+  .card .stat .n { font-size: calc(6.4 * var(--u)); white-space: normal; overflow-wrap: break-word; }
+  .card .stat .l { font-size: calc(3.1 * var(--u)); margin-top: calc(1 * var(--u)); }
+  .card .chips { margin-top: calc(3 * var(--u)); gap: calc(1.4 * var(--u)); }
+  .card .chip { font-size: calc(3.1 * var(--u)); border-width: calc(.35 * var(--u)); padding: calc(.8 * var(--u)) calc(2.4 * var(--u)); }
+  .card .foot { font-size: calc(3 * var(--u)); font-weight: 700; opacity: .8; margin-top: calc(4 * var(--u)); display: flex; justify-content: space-between; gap: calc(2 * var(--u)); }
+  .btns { display: flex; gap: calc(2.4 * var(--u)); margin-top: calc(5 * var(--u)); }
+  .btn { flex: 1; font: inherit; font-size: calc(4 * var(--u)); font-weight: 800; padding: calc(3.2 * var(--u)) calc(2 * var(--u)); border-radius: 99px; border: calc(.5 * var(--u)) solid var(--fg); background: var(--fg); color: var(--bg); cursor: pointer; }
+  .btn.ghost { background: transparent; color: var(--fg); }
+
+  .confetti { position: absolute; left: 50%; top: 42%; z-index: 4; pointer-events: none; }
+  .confetti i { position: absolute; width: calc(2.4 * var(--u)); height: calc(3.6 * var(--u)); border-radius: calc(.6 * var(--u)); background: var(--c); opacity: 0;
+                animation: conf 1.9s cubic-bezier(.12,.7,.3,1) both; animation-delay: var(--d); }
+  @keyframes conf { 0% { opacity: 0; transform: translate(0,0) rotate(0); } 6% { opacity: 1; } 70% { opacity: 1; } 100% { opacity: 0; transform: translate(var(--x), var(--y)) rotate(var(--r)); } }
+
+  /* moving backgrounds */
+  .bg { position: absolute; inset: 0; z-index: 0; overflow: hidden; pointer-events: none; }
+  .bg::before, .bg::after, .bg span { position: absolute; }
+  .m-rings::before { content: ""; width: calc(170 * var(--u)); height: calc(170 * var(--u)); right: calc(-80 * var(--u)); top: calc(-70 * var(--u)); border-radius: 50%; opacity: .16;
+                     background: repeating-radial-gradient(circle, var(--ac) 0 calc(4 * var(--u)), transparent calc(4 * var(--u)) calc(8 * var(--u))); animation: breathe 7s ease-in-out infinite alternate; }
+  .m-rings::after { content: ""; width: calc(70 * var(--u)); height: calc(70 * var(--u)); left: calc(-30 * var(--u)); bottom: calc(-26 * var(--u)); border-radius: 50%; background: var(--ac); opacity: .18; animation: bob 9s ease-in-out infinite alternate; }
+  .m-burst::before { content: ""; width: calc(300 * var(--u)); height: calc(300 * var(--u)); left: calc(-100 * var(--u)); bottom: calc(-210 * var(--u)); border-radius: 50%; opacity: .12;
+                     background: repeating-conic-gradient(var(--ac) 0 6deg, transparent 6deg 12deg); animation: spin 70s linear infinite; }
+  .m-blobs span { width: calc(80 * var(--u)); height: calc(80 * var(--u)); border-radius: 50%; background: var(--ac); opacity: .2; filter: blur(calc(8 * var(--u))); animation: bob 11s ease-in-out infinite alternate; }
+  .m-blobs span:nth-child(1) { left: calc(-30 * var(--u)); top: calc(-20 * var(--u)); }
+  .m-blobs span:nth-child(2) { right: calc(-40 * var(--u)); top: 40%; animation-duration: 14s; animation-direction: alternate-reverse; }
+  .m-blobs span:nth-child(3) { left: calc(10 * var(--u)); bottom: calc(-45 * var(--u)); animation-duration: 9s; }
+  .m-marquee span { left: 0; white-space: nowrap; font-size: calc(34 * var(--u)); font-weight: 900; letter-spacing: .05em; font-kerning: none; line-height: 1;
+                    /* outline only: the stroke goes under a fill of the slide colour, which hides the contours overlapping inside glyphs */
+                    color: var(--bg); -webkit-text-stroke: calc(1 * var(--u)) var(--ac); paint-order: stroke fill; stroke-linejoin: round;
+                    opacity: .16; animation: marq 26s linear infinite; }
+  .m-marquee span:nth-child(1) { top: 7%; }
+  .m-marquee span:nth-child(2) { bottom: 4%; animation-direction: reverse; animation-duration: 34s; }
+  .m-grid::before { content: ""; inset: -20%; opacity: .2; background-image: radial-gradient(var(--ac) calc(1.1 * var(--u)), transparent calc(1.2 * var(--u))); background-size: calc(9 * var(--u)) calc(9 * var(--u)); animation: drift 6s linear infinite; }
+  .m-stripes::before { content: ""; inset: -60%; opacity: .1; background: repeating-linear-gradient(45deg, var(--ac) 0 calc(5 * var(--u)), transparent calc(5 * var(--u)) calc(14 * var(--u))); animation: slidex 5s linear infinite; }
+  .m-eq { display: flex; align-items: flex-end; gap: calc(2 * var(--u)); padding: 0 calc(4 * var(--u)); }
+  .m-eq span { position: static; flex: 1; height: 34%; border-radius: calc(2 * var(--u)) calc(2 * var(--u)) 0 0; background: var(--ac); opacity: .16; transform-origin: bottom; animation: eq var(--t) ease-in-out infinite alternate; }
+  @keyframes breathe { from { transform: scale(1); } to { transform: scale(1.22) rotate(12deg); } }
+  @keyframes bob { from { transform: translate(0, 0) scale(1); } to { transform: translate(calc(12 * var(--u)), calc(-9 * var(--u))) scale(1.15); } }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  @keyframes marq { to { transform: translateX(-50%); } }
+  @keyframes drift { to { transform: translate(calc(9 * var(--u)), calc(9 * var(--u))); } }
+  @keyframes slidex { to { transform: translateX(calc(19.8 * var(--u))); } }
+  @keyframes eq { from { transform: scaleY(.18); } to { transform: scaleY(1); } }
+
+  /* chrome */
+  .progress { position: absolute; z-index: 10; top: calc(3 * var(--u)); left: calc(3 * var(--u)); right: calc(3 * var(--u)); display: flex; gap: calc(1 * var(--u)); pointer-events: none; }
+  .progress i { flex: 1; height: calc(.9 * var(--u)); border-radius: calc(1 * var(--u)); background: color-mix(in srgb, var(--fg, #fff) 28%, transparent); overflow: hidden; }
+  .progress b { display: block; height: 100%; width: 0; background: var(--fg, #fff); }
+  .progress .done b { width: 100%; }
+  .progress .cur b { animation: fill var(--dur) linear forwards; }
+  @keyframes fill { to { width: 100%; } }
+  .hud { position: absolute; z-index: 10; top: calc(6 * var(--u)); right: calc(3 * var(--u)); font: inherit; font-size: 13px; font-weight: 900; width: 34px; height: 34px; border-radius: 50%;
+         border: 0; background: color-mix(in srgb, var(--fg, #fff) 16%, transparent); color: var(--fg, #fff); cursor: pointer; }
+  .mode { position: absolute; z-index: 10; top: calc(6 * var(--u)); left: calc(3 * var(--u)); display: flex; padding: 3px; gap: 2px; border-radius: 99px;
+          background: color-mix(in srgb, var(--fg, #fff) 16%, transparent); }
+  .mode[hidden] { display: none; }
+  .mode button { display: grid; place-items: center; width: 34px; height: 28px; border: 0; border-radius: 99px; background: transparent; color: var(--fg, #fff); cursor: pointer; }
+  .mode button.on { background: var(--fg, #fff); color: var(--bgc, #000); }
+  .mode i { display: block; border: 2px solid currentColor; border-radius: 3px; }
+  .mode i.p { width: 9px; height: 15px; }
+  .mode i.l { width: 17px; height: 11px; }
+
+  .brand { position: absolute; z-index: 10; left: 50%; bottom: calc(3 * var(--u)); transform: translateX(-50%); white-space: nowrap; text-decoration: none;
+           font-size: calc(2.9 * var(--u)); font-weight: 800; letter-spacing: .01em; padding: calc(1 * var(--u)) calc(3 * var(--u)); border-radius: 99px;
+           background: var(--fg, #fff); color: var(--bgc, #000); opacity: .88; transition: background .6s, color .6s; }
+
+  .still .a, .still .slide.active, .still .bg *, .still .bg::before, .still .bg::after, .still .row .bar, .still .cal i, .still .dial i, .still .dial u, .still .half, .still .confetti i { animation: none !important; }
+  .still .tease, .still .confetti { display: none; }
 </style>
 </head>
 <body>
-<div class="progress" id="progress"></div>
-<main id="deck"></main>
+<div class="backdrop" id="backdrop"></div>
+<div class="stage" id="stage">
+  <div class="progress" id="progress"></div>
+  <div class="mode" id="mode" data-ui>
+    <button data-m="story" aria-label="Сторис" title="Сторис"><i class="p"></i></button>
+    <button data-m="wide" aria-label="Широкий экран" title="Широкий экран"><i class="l"></i></button>
+  </div>
+  <button class="hud" id="hud" data-ui aria-label="Пауза">II</button>
+  <a class="brand" data-ui href="https://github.com/alllexey-dev/vibecoding-wrapped" target="_blank" rel="noopener">github.com/alllexey-dev/vibecoding-wrapped</a>
+</div>
 <script>
 const D = /*__DATA__*/null;
 
-const NB = '\u00a0', THIN = '\u202f';
+const NB = '\u00a0', NNB = '\u202f';
 const esc = s => String(s).replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
-const int = n => Math.round(n).toString().replace(/\B(?=(\d{3})+(?!\d))/g, THIN);
+const int = n => Math.round(n).toString().replace(/\B(?=(\d{3})+(?!\d))/g, NNB);
 const dec = (n, d = 1) => n.toFixed(n >= 100 ? 0 : d).replace('.', ',').replace(/,0$/, '');
 const big = n => n >= 1e9 ? dec(n / 1e9) + NB + 'млрд' : n >= 1e6 ? dec(n / 1e6) + NB + 'млн' : n >= 1e4 ? dec(n / 1e3) + NB + 'тыс.' : int(n);
-const usd = n => '$' + int(n);
-const pct = (a, b) => b ? Math.round(a / b * 100) : 0;
+const usd = n => '$' + (n < 100 ? dec(n, n < 10 ? 2 : 1) : int(n));
+const share = (a, b) => b ? a / b : 0;
+const pct = (a, b) => Math.round(share(a, b) * 100);
 const plural = (n, f) => { n = Math.abs(Math.round(n)) % 100; const k = n % 10; return n > 10 && n < 20 ? f[2] : k === 1 ? f[0] : k >= 2 && k <= 4 ? f[1] : f[2]; };
 const cnt = (n, f) => int(n) + NB + plural(n, f);
 const MONTHS = ['января', 'февраля', 'марта', 'апреля', 'мая', 'июня', 'июля', 'августа', 'сентября', 'октября', 'ноября', 'декабря'];
 const day = s => { const [, m, d] = s.split('-').map(Number); return d + NB + MONTHS[m - 1]; };
-const WD = ['пн', 'вт', 'ср', 'чт', 'пт', 'сб', 'вс'];
 const WDFULL = ['понедельник', 'вторник', 'среда', 'четверг', 'пятница', 'суббота', 'воскресенье'];
+const sum = a => a.reduce((x, y) => x + y, 0);
+const hh = h => String(h).padStart(2, '0') + ':00';
 
-// <span data-n="123" data-f="big"> counts up when its slide appears
-const num = (n, f = 'int') => `<span data-n="${n}" data-f="${f}">${FMT[f](n)}</span>`;
-const FMT = {int, big, usd};
+// Seeded randomness: the same data always gives the same deck, different data gives a different one.
+let seed = 1;
+const rnd = () => { seed = seed + 0x6D2B79F5 | 0; let t = Math.imul(seed ^ seed >>> 15, 1 | seed); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
+const any = a => a[Math.floor(rnd() * a.length)];
+const shuffle = a => { a = a.slice(); for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+// first entry whose limit is above the value: tier(v, [[10, 'a'], [100, 'b'], [Infinity, 'c']])
+const tier = (v, table) => (table.find(t => v < t[0]) || table[table.length - 1])[1];
 
-const bars = (rows, fmt, tag) => {
-  const max = Math.max(...rows.map(r => r[1]), 1);
-  return '<div class="bars">' + rows.map(r =>
-    `<div class="bar"><div class="name">${esc(r[0])}${tag && tag(r) ? `<span class="tag">${tag(r)}</span>` : ''}</div>` +
-    `<div class="track"><div class="fill" style="--w:${Math.max(1.5, r[1] / max * 100).toFixed(1)}%"></div></div>` +
-    `<div class="val">${fmt(r)}</div></div>`).join('') + '</div>';
+const THEMES = {
+  ink: ['ink', 'paper', 'lime', 'ink'], night: ['ink', 'paper', 'pink', 'ink'], coal: ['ink', 'paper', 'yellow', 'ink'],
+  lime: ['lime', 'ink', 'ink', 'lime'], pink: ['pink', 'ink', 'ink', 'pink'], blue: ['blue', 'paper', 'lime', 'ink'],
+  violet: ['violet', 'paper', 'yellow', 'ink'], orange: ['orange', 'ink', 'ink', 'orange'], paper: ['paper', 'ink', 'blue', 'paper'],
+  mint: ['mint', 'ink', 'ink', 'mint'], yellow: ['yellow', 'ink', 'blue', 'paper'],
 };
-const chips = (rows, fmt) => '<div class="chips">' + rows.map(r => `<span class="chip">${esc(r[0])}<small>${fmt ? fmt(r) : '×' + int(r[1])}</small></span>`).join('') + '</div>';
-const cell = (n, l, hot) => `<div class="cell${hot ? ' hot' : ''}"><div class="n">${n}</div><div class="l">${l}</div></div>`;
+const MOTIFS = ['rings', 'burst', 'blobs', 'marquee', 'grid', 'stripes', 'eq'];
+const ENTERS = ['e-up', 'e-left', 'e-circle', 'e-zoom'];
 
-function archetype() {
-  const prompts = D.prompts.count || 1, night = D.hours.slice(0, 5).reduce((a, b) => a + b, 0) / prompts;
-  if (D.subagents >= 500) return ['Тимлид армии агентов', `Ты запустил ${cnt(D.subagents, ['сабагента', 'сабагентов', 'сабагентов'])}. Сам код уже давно никто не трогает руками.`];
-  if (night > .25) return ['Ночной вайбкодер', `${Math.round(night * 100)}% промптов отправлено после полуночи.`];
-  if (D.prompts.median_chars && D.prompts.median_chars < 50) return ['Мастер короткого промпта', `Типичный промпт: ${cnt(D.prompts.median_chars, ['символ', 'символа', 'символов'])}. Агент и так поймёт.`];
-  if (D.git.commits_git + D.git.commits_arc > 500) return ['Коммит-машина', 'Агенты коммитят быстрее, чем ты успеваешь читать диффы.'];
-  return ['Вайбкодер', 'Спокойно, уверенно, с агентами.'];
+// building blocks
+const A = (cls, d, html, extra = '') => `<div class="a ${cls} ${extra}" style="--d:${d}s">${html}</div>`;
+const tease = t => `<div class="tease">${t}</div>`;
+const fsFor = (len, cap = 36, k = 150) => Math.min(cap, k / Math.max(1, len)).toFixed(1);
+const scale = n => n >= 1e9 ? [n / 1e9, 1, 'млрд'] : n >= 1e6 ? [n / 1e6, 1, 'млн'] : n >= 1e4 ? [n / 1e3, 1, 'тыс.'] : [n, 0, ''];
+const fmtv = (v, dp, pre = '') => pre + (dp ? dec(v) : int(v));
+const up = (v, d, dp = 0, pre = '') => `<span data-n="${v}" data-dp="${dp}" data-pre="${pre}" data-delay="${Math.round(d * 1000)}">${fmtv(v, dp, pre)}</span>`;
+// giant count-up number; returns [html, unit word]
+function huge(n, d, pre = '', raw = false) {
+  const [v, dp, unit] = raw ? [n, 0, ''] : scale(n);
+  return [`<div class="a slam num" style="--d:${d}s;--fs:${fsFor(fmtv(v, dp, pre).length)}">${up(v, d, dp, pre)}</div>`, unit];
+}
+const nameBig = (text, d, cls = 'pop') => `<div class="a ${cls} name" style="--d:${d}s;--fs:${Math.max(8.5, fsFor(String(text).length, 19, 118))}">${esc(text)}</div>`;
+const chips = (rows, d, fmt) => '<div class="chips">' + rows.map((r, i) =>
+  `<span class="a pop chip${i === 0 ? ' hot' : ''}" style="--d:${(d + i * .09).toFixed(2)}s">${esc(r[0])}${r[1] != null ? `<small>${fmt ? fmt(r) : '×' + int(r[1])}</small>` : ''}</span>`).join('') + '</div>';
+const stat = (n, l, d, cls = '') => `<div class="a rise stat ${cls}" style="--d:${d}s"><div class="n">${n}</div><div class="l">${l}</div></div>`;
+// ranked list that counts down to the first place
+function ranked(rows, d, fmt, tag) {
+  const max = Math.max(...rows.map(r => r[1]), 1), n = rows.length;
+  return '<div class="rows">' + rows.map((r, i) => {
+    const dd = (d + (n - 1 - i) * .42 + (i === 0 ? .25 : 0)).toFixed(2);
+    return `<div class="a ${i === 0 ? 'pop' : 'rise'} row${i === 0 ? ' top' : ''}" style="--d:${dd}s;--w:${Math.max(3, r[1] / max * 100).toFixed(1)}%">` +
+      `<div class="bar"></div><div class="rk">${i + 1}</div><div class="nm">${esc(r[0])}${tag && tag(r) ? `<small>${tag(r)}</small>` : ''}</div><div class="vl">${fmt(r)}</div></div>`;
+  }).join('') + '</div>';
 }
 
-const slides = [];
-const add = (theme, html, ok = true) => { if (ok) slides.push({theme, html}); };
-const T = (bg, fg, ac, on) => `--bg:var(--${bg});--fg:var(--${fg});--ac:var(--${ac});--on:var(--${on || bg})`;
+// everything the branches look at, computed once
+function metrics() {
+  const P = D.prompts, tk = D.tokens, h = D.hours, n = P.count || 0, M = {};
+  M.span = Math.round((new Date(D.period.to + 'T12:00') - new Date(D.period.from + 'T12:00')) / 864e5) + 1;
+  M.activeShare = share(D.period.active_days, M.span);
+  M.peak = h.indexOf(Math.max(...h));
+  M.night = share(sum(h.slice(0, 5)), n);
+  M.late = share(h[22] + h[23] + sum(h.slice(0, 5)), n);
+  M.early = share(sum(h.slice(5, 9)), n);
+  M.weekend = share(D.weekdays[5] + D.weekdays[6], sum(D.weekdays));
+  M.topModel = share(D.models[0] ? D.models[0][1] : 0, tk.total);
+  M.strongModels = D.models.filter(m => share(m[1], tk.total) >= .1).length;
+  M.topProject = share(D.projects[0] ? D.projects[0][1] : 0, tk.total);
+  M.cache = share(tk.cache_read, tk.claude);
+  M.codex = share(tk.codex, tk.total);
+  M.both = D.sources.claude && D.sources.codex && M.codex >= .03 && M.codex <= .97;
+  M.commits = D.git.commits_git + D.git.commits_arc;
+  M.commitsPerDay = share(M.commits, D.period.active_days);
+  M.hours = D.claude.agent_hours + D.codex.agent_hours;
+  M.sessions = D.claude.sessions + D.codex.threads;
+  M.swearRate = share(P.swear_prompts, n);
+  M.thanksRate = share(P.thanks, n);
+  M.stopRate = share(P.interrupts, n);
+  M.subShare = share(D.claude.sub_messages, D.claude.messages);
+  M.toolErr = share(D.tool_errors, D.tool_calls);
+  M.langs = D.exts.filter(e => share(e[1], D.exts_total) >= .1).length;
+  M.orchestrator = D.subagents >= Math.max(20, .3 * M.sessions) || M.subShare >= .4;
+  M.laconic = P.median_chars > 0 && P.median_chars < 90;
+  M.nocturnal = n > 0 && (M.late >= .3 || M.peak >= 22 || M.peak <= 4);
+  M.chrono = !n ? null : M.night >= .25 || M.peak <= 4 ? 'night' : M.peak <= 9 ? 'morning' : M.peak >= 18 ? 'evening' : 'day';
+  return M;
+}
+
+function archetype(M) {
+  const key = (M.orchestrator ? 'o' : 's') + (M.laconic ? 'l' : 'd') + (M.nocturnal ? 'n' : 'd');
+  return {
+    oln: ['Ночной дирижёр', 'Короткая команда в темноте, и оркестр агентов играет до утра.'],
+    old: ['Тимлид армии агентов', 'Пара слов от тебя, и десятки агентов расходятся по задачам.'],
+    odn: ['Полуночный архитектор', 'Подробные планы пишутся ночью, а строят их сабагенты.'],
+    odd: ['Главный по ТЗ', 'Задачи расписаны до запятой, исполнители уже в работе.'],
+    sln: ['Ночной снайпер', 'Один агент, один короткий промпт, глубокая ночь.'],
+    sld: ['Мастер короткого промпта', 'Минимум слов, максимум смысла. Агент и так поймёт.'],
+    sdn: ['Полуночный рассказчик', 'Длинные вдумчивые промпты, когда все уже спят.'],
+    sdd: ['Вдумчивый напарник', 'С агентом ты разговариваешь обстоятельно и по делу.'],
+  }[key];
+}
+const ALL_TYPES = ['Ночной дирижёр', 'Тимлид армии агентов', 'Полуночный архитектор', 'Главный по ТЗ', 'Ночной снайпер', 'Мастер короткого промпта', 'Полуночный рассказчик', 'Вдумчивый напарник'];
+
+function badges(M) {
+  const P = D.prompts, top = D.tools[0], out = [];
+  const add = (ok, name) => { if (ok) out.push(name); };
+  add(D.streak.days >= 30, 'Марафонец');
+  add(M.weekend >= .3, 'Без выходных');
+  add(M.early >= .2, 'Жаворонок');
+  add(M.night >= .2, 'Сова');
+  add(M.topModel >= .85 && D.model_count > 1, 'Однолюб');
+  add(M.strongModels >= 3, 'Коллекционер моделей');
+  add(M.both && M.codex >= .25 && M.codex <= .75, 'На два стула');
+  add(M.commitsPerDay >= 5, 'Коммит-машина');
+  add(D.lines.removed > D.lines.added && D.lines.removed > 100, 'Чистильщик');
+  add(M.langs >= 4, 'Полиглот');
+  add(M.thanksRate >= .03, 'Сама вежливость');
+  add(P.thanks === 0 && P.count >= 100, 'Без «спасибо»');
+  add(M.swearRate >= .03, 'Острый язык');
+  add(M.stopRate >= .07, 'Кнопка «стоп»');
+  add(top && /^(Bash|exec)/.test(top[0]) && share(top[1], D.tool_calls) >= .6, 'Терминальщик');
+  add(D.tokens.cache_read >= 1e10, 'Кэш-магнат');
+  add(D.cost.usd >= 10000, 'Крупный клиент');
+  add(share(P.images, P.count) >= .05, 'Скриншотер');
+  return out;
+}
 
 function build() {
-  const tk = D.tokens, both = D.sources.claude && D.sources.codex;
-  const hours = D.claude.agent_hours + D.codex.agent_hours;
-  const commits = D.git.commits_git + D.git.commits_arc;
-  const peak = D.hours.indexOf(Math.max(...D.hours));
-  const [arch, archWhy] = archetype();
+  const S = [], M = metrics(), tk = D.tokens, P = D.prompts, yr = D.period.to.slice(0, 4);
+  const [arch, archWhy] = archetype(M), bdg = badges(M);
+  const push = s => { if (s) S.push(s); };
+  const srcNames = [D.sources.claude && 'Claude Code', D.sources.codex && 'Codex'].filter(Boolean).join(' и ');
 
-  add(T('ink', 'paper', 'lime'), `
-    <div class="kicker">${day(D.period.from)} — ${day(D.period.to)} ${D.period.to.slice(0, 4)}</div>
-    <h1 class="huge" style="line-height:1.02">Vibe<wbr>coding<br><span class="mark">Wrapped</span></h1>
-    <p class="lead">${cnt(D.period.active_days, ['активный день', 'активных дня', 'активных дней'])} с ${[D.sources.claude && 'Claude Code', D.sources.codex && 'Codex'].filter(Boolean).join(' и ')}. Посчитано локально, из истории на твоём диске.</p>
-    <div class="hint">листай ↓</div>`);
+  push({theme: 'ink', motif: 'rings', dur: 7, html: `
+    ${A('rise', .2, `${day(D.period.from)} — ${day(D.period.to)} ${yr}`, 'kicker')}
+    <h1 class="title">${[...'Vibe'].map((c, i) => `<span class="a rise" style="--d:${.5 + i * .06}s">${c}</span>`).join('')}<br>${[...'coding'].map((c, i) => `<span class="a rise" style="--d:${.8 + i * .06}s">${c}</span>`).join('')}<br><span class="a pop hl" style="--d:1.6s">Wrapped</span></h1>
+    ${A('rise', 2.3, `${any(['Посмотрим, что вы с агентами натворили.', 'Время подвести итоги с агентами.', 'Вспомним, как это было.'])} ${srcNames}, всё посчитано на твоём компьютере.`, 'lead')}
+    ${A('rise', 3.1, 'Тап справа — дальше, слева — назад. Удержи, чтобы поставить на паузу.', 'note')}`});
 
-  const segs = [['Чтение кэша', tk.cache_read, 'var(--ink)'], ['Запись в кэш', tk.cache_write, 'var(--violet)'],
-                ['Ответы и новый ввод', tk.output + tk.input, 'var(--pink)'], ['Codex, всё вместе', tk.codex, 'var(--blue)']].filter(s => s[1] > 0);
-  add(T('lime', 'ink', 'ink', 'lime'), `
-    <div class="kicker">Через твои сессии прошло</div>
-    <div class="huge">${num(tk.total, 'big')}</div>
-    <div class="unit">токенов</div>
-    <div class="seg">${segs.map(s => `<i style="--f:${s[1]};background:${s[2]}"></i>`).join('')}</div>
-    <div class="legend">${segs.map(s => `<span style="--c:${s[2]}">${s[0]} · ${big(s[1])}</span>`).join('')}</div>
-    <p class="lead">${tk.cache_read ? `<b>${pct(tk.cache_read, tk.claude)}%</b> токенов Claude — это контекст, который агенты перечитывали из кэша. Сами модели написали <b>${big(tk.output)}</b>: примерно ${int(tk.output / 1.3e6)} «Войн и миров».` : ''}</p>
-    ${tk.output_imputed ? `<p class="note">Около ${big(tk.output_imputed)} выходных токенов досчитаны по среднему: старые версии Claude Code не записывали их для сабагентов.</p>` : ''}`);
-
-  const side = (name, share, rows, win) => `<div class="${win ? 'win' : ''}"><h3>${name}</h3><div class="pct">${share}%</div><dl>${rows.map(r => `<dt>${r[0]}</dt><dd>${r[1]}</dd>`).join('')}</dl></div>`;
-  add(T('blue', 'paper', 'lime', 'ink'), `
-    <div class="kicker">Кто сколько съел</div>
-    <div class="vs">
-      ${side('Claude Code', pct(tk.claude, tk.total), [['токены', big(tk.claude)], ['сессии', int(D.claude.sessions)], ['твои промпты', int(D.claude.prompts)], ['часы работы агентов', int(D.claude.agent_hours)]], tk.claude >= tk.codex)}
-      ${side('Codex', 100 - pct(tk.claude, tk.total), [['токены', big(tk.codex)], ['треды', int(D.codex.threads)], ['твои промпты', int(D.codex.prompts)], ['часы работы агентов', int(D.codex.agent_hours)]], tk.codex > tk.claude)}
-    </div>
-    <p class="note">У Codex, кроме твоих тредов, ещё ${cnt(D.codex.subagents, ['сабагент', 'сабагента', 'сабагентов'])} и ${cnt(D.codex.guardians, ['авторевью', 'авторевью', 'авторевью'])} команд: их токены тоже в сумме.</p>`, both);
-
-  const m0 = D.models[0];
-  add(T('pink', 'ink', 'ink', 'pink'), `
-    <div class="kicker">Модель года</div>
-    <div class="big">${esc(m0[0])}</div>
-    <p class="lead"><b>${pct(m0[1], tk.total)}%</b> всех токенов и ${cnt(m0[3], m0[4] === 'codex' ? ['тред', 'треда', 'тредов'] : ['ответ', 'ответа', 'ответов'])}.</p>
-    ${bars(D.models.slice(0, 7), r => big(r[1]), r => both ? (r[4] === 'codex' ? 'Codex' : 'Claude') : '')}`);
-
-  const p0 = D.projects[0];
-  add(T('ink', 'paper', 'pink'), `
-    <div class="kicker">Куда всё ушло</div>
-    <div class="big"><span class="mark">${esc(p0[0])}</span></div>
-    <p class="lead"><b>${pct(p0[1], tk.total)}%</b> токенов, ${cnt(p0[3], ['сессия', 'сессии', 'сессий'])}, ${cnt(p0[2], ['промпт', 'промпта', 'промптов'])}. Всего проектов: ${int(D.project_count)}.</p>
-    ${bars(D.projects.slice(0, 7), r => big(r[1]))}`);
-
-  const hmax = Math.max(...D.hours, 1), wmax = Math.max(...D.weekdays, 1);
-  const night = D.hours.slice(0, 5).reduce((a, b) => a + b, 0);
-  add(T('violet', 'paper', 'yellow', 'ink'), `
-    <div class="kicker">Твой час</div>
-    <div class="huge">${String(peak).padStart(2, '0')}:00</div>
-    <p class="lead">В это время ты пишешь агентам чаще всего. ${night ? `А <b>${pct(night, D.prompts.count)}%</b> промптов ушло после полуночи.` : ''}</p>
-    <div class="clock">${D.hours.map((h, i) => `<i class="${i === peak ? 'peak' : ''}" style="--h:${Math.max(2, h / hmax * 100).toFixed(1)}%;--i:${i}"></i>`).join('')}</div>
-    <div class="axis">${D.hours.map((_, i) => `<span>${i % 3 === 0 ? i : ''}</span>`).join('')}</div>
-    <div class="week">${D.weekdays.map((w, i) => `<div><i style="--o:${(.18 + .82 * w / wmax).toFixed(2)}"></i>${WD[i]}</div>`).join('')}</div>
-    <p class="note">Любимый день недели: ${WDFULL[D.weekdays.indexOf(wmax)]}.</p>`, D.prompts.count > 0);
-
-  // calendar: one column per week, Monday on top
-  const days = D.days, from = new Date(D.period.from + 'T12:00'), to = new Date(D.period.to + 'T12:00');
-  const start = new Date(from); start.setDate(start.getDate() - (start.getDay() + 6) % 7);
-  const vals = Object.values(days).map(v => v[0] + v[1]), vmax = Math.log1p(Math.max(...vals, 1));
-  let cal = '';
-  for (const d = new Date(start); d <= to; d.setDate(d.getDate() + 1)) {
-    const key = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
-    const v = days[key] ? days[key][0] + days[key][1] : 0;
-    cal += d < from ? '<i style="visibility:hidden"></i>' : v ? `<i style="--o:${(.22 + .78 * Math.pow(Math.log1p(v) / vmax, 4)).toFixed(2)}" title="${day(key)}: ${big(v)}"></i>` : '<i class="none"></i>';
+  // rhythm: active days, calendar, streak
+  {
+    const from = new Date(D.period.from + 'T12:00'), to = new Date(D.period.to + 'T12:00');
+    let start = new Date(from); start.setDate(start.getDate() - (start.getDay() + 6) % 7);
+    let weeks = Math.ceil((to - start) / 6048e5 + .01);
+    if (weeks > 53) { start = new Date(to); start.setDate(start.getDate() - (start.getDay() + 6) % 7 - 52 * 7); weeks = 53; }
+    const gap = weeks > 30 ? .5 : .9, cellSize = Math.min(4.4, (84 - (weeks - 1) * gap) / weeks);
+    const vmax = Math.log1p(Math.max(...Object.values(D.days).map(v => v[0] + v[1]), 1));
+    let cal = '', i = 0;
+    for (const d = new Date(start); d <= to; d.setDate(d.getDate() + 1), i++) {
+      const key = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+      const v = D.days[key] ? D.days[key][0] + D.days[key][1] : 0;
+      cal += d < from ? '<i style="visibility:hidden"></i>' : v ? `<i style="--i:${i};--o:${(.22 + .78 * Math.pow(Math.log1p(v) / vmax, 4)).toFixed(2)}"></i>` : `<i class="none" style="--i:${i}"></i>`;
+    }
+    const st = D.streak, alive = st.to === D.period.to;
+    const streakLine = st.days >= 30 && alive ? `Серия <b>${cnt(st.days, ['день', 'дня', 'дней'])} подряд</b> идёт прямо сейчас. Не сломай.`
+      : st.days >= 30 ? `Рекордная серия: <b>${cnt(st.days, ['день', 'дня', 'дней'])} подряд</b>, с ${day(st.from)} по ${day(st.to)}.`
+      : st.days >= 7 ? `Лучшая серия: <b>${cnt(st.days, ['день', 'дня', 'дней'])} подряд</b>${alive ? ', и она ещё идёт' : ''}.`
+      : st.days >= 2 ? `Самая длинная серия: ${cnt(st.days, ['день', 'дня', 'дней'])} подряд. Есть куда расти.` : '';
+    const [n, ] = huge(D.period.active_days, 2.1, '', true);
+    push({word: 'DAYS', html: `
+      ${tease(M.span < 14 ? 'Короткий забег. Но всё посчитано.' : tier(M.activeShare, [[.2, 'Редко, но метко.'], [.5, 'Ты заходишь к агентам набегами.'], [.85, 'Агенты видят тебя чаще, чем спортзал.'], [Infinity, 'Выходные? Отпуск? Не в этот раз.']]))}
+      ${A('rise', 2, plural(D.period.active_days, ['Активный день', 'Активных дня', 'Активных дней']), 'kicker')}
+      ${n}
+      ${A('rise', 2.3, `из ${int(M.span)}`, 'unit')}
+      ${streakLine ? A('rise', 2.9, streakLine, 'lead') : ''}
+      <!--split-->
+      <div class="cal" style="--g:calc(${gap} * var(--u));--c:calc(${cellSize.toFixed(2)} * var(--u));--d0:3.2s">${cal}</div>
+      ${D.chattiest_day.prompts > 1 ? A('rise', 4.1, `Самый разговорчивый день: ${day(D.chattiest_day.date)}, ${cnt(D.chattiest_day.prompts, ['промпт', 'промпта', 'промптов'])}.`, 'note') : ''}`});
   }
-  const alive = D.streak.to === D.period.to;
-  add(T('orange', 'ink', 'ink', 'orange'), `
-    <div class="kicker">Самая длинная серия</div>
-    <div class="huge">${num(D.streak.days)}</div>
-    <div class="unit">${plural(D.streak.days, ['день', 'дня', 'дней'])} подряд</div>
-    <p class="lead">${D.streak.days ? `С ${day(D.streak.from)} по ${day(D.streak.to)} ты писал агентам каждый день.${alive ? ' И серия ещё не закончилась.' : ''}` : ''}</p>
-    <div class="cal">${cal}</div>
-    <p class="note">Самый тяжёлый день: <b>${day(D.busiest_day.date)}</b>, ${big(D.busiest_day.tokens)} токенов. Самый разговорчивый: <b>${day(D.chattiest_day.date)}</b>, ${cnt(D.chattiest_day.prompts, ['промпт', 'промпта', 'промптов'])}.</p>`);
 
-  add(T('paper', 'ink', 'blue', 'paper'), `
-    <div class="kicker">Агенты вызвали инструменты</div>
-    <div class="huge">${num(D.tool_calls, 'big')}</div>
-    <div class="unit">${plural(D.tool_calls, ['раз', 'раза', 'раз'])}</div>
-    ${bars(D.tools.slice(0, 6), r => int(r[1]))}
-    <div class="sub">Любимые команды в шелле</div>
-    ${chips(D.bash.slice(0, 10), r => big(r[1]))}
-    ${D.tool_errors ? `<p class="note">${cnt(D.tool_errors, ['вызов завершился', 'вызова завершились', 'вызовов завершились'])} ошибкой. Ничего, они переделали.</p>` : ''}`, D.tool_calls > 0);
+  // tokens
+  {
+    const [n, unit] = huge(tk.total, 2.1);
+    const shade = p => `color-mix(in srgb, var(--fg) ${p}%, transparent)`;
+    const segs = [['Чтение кэша', tk.cache_read, shade(100)], ['Запись в кэш', tk.cache_write, shade(62)],
+                  ['Ответы и ввод', tk.output + tk.input, shade(38)], ['Codex', tk.codex, shade(20)]].filter(s => s[1] > 0);
+    const books = tk.output / 1.3e6;
+    const wrote = !tk.output ? '' : books >= 1.5 ? `Сами модели написали <b>${big(tk.output)}</b>: это примерно ${cnt(books, ['«Война и мир»', '«Войны и мира»', '«Войн и миров»'])}.`
+      : `Сами модели написали <b>${big(tk.output)}</b>: это примерно ${cnt(Math.max(1, tk.output / 700), ['страница', 'страницы', 'страниц'])} текста.`;
+    push({word: 'TOKENS', dur: 10, html: `
+      ${tease(tier(tk.total, [[1e7, 'Ты только разогреваешься.'], [1e9, 'Агенты не скучали.'], [1e10, 'Счётчик токенов просил пощады.'], [Infinity, 'Где-то вздохнул один дата-центр.']]))}
+      ${A('rise', 2, 'Через твои сессии прошло', 'kicker')}
+      ${n}
+      ${A('rise', 2.3, (unit ? unit + ' ' : '') + plural(tk.total >= 1e4 ? 5 : tk.total, ['токен', 'токена', 'токенов']), 'unit')}
+      ${M.cache >= .5 ? A('rise', 2.9, `<b>${Math.round(M.cache * 100)}%</b> токенов Claude — это агенты перечитывали контекст из кэша.`, 'lead') : ''}
+      <!--split-->
+      ${segs.length > 1 ? `<div class="a wipe seg" style="--d:3.4s">${segs.map(s => `<i style="--f:${s[1]};background:${s[2]}"></i>`).join('')}</div>
+      <div class="a rise legend" style="--d:3.7s">${segs.map(s => `<span style="--c:${s[2]}">${s[0]} · ${big(s[1])}</span>`).join('')}</div>` : ''}
+      ${wrote ? A('rise', 4.2, wrote, M.cache >= .5 ? 'note' : 'lead') : ''}`});
+  }
 
-  add(T('ink', 'paper', 'mint'), `
-    <div class="kicker">Написано руками агентов</div>
-    <div class="big"><span class="mark">+${num(D.lines.added)}</span> <span style="opacity:.6">−${num(D.lines.removed)}</span></div>
-    <div class="unit">строк</div>
-    <div class="grid">
-      ${cell(num(commits), plural(commits, ['коммит', 'коммита', 'коммитов']) + (D.git.commits_arc ? `: ${int(D.git.commits_git)} git и ${int(D.git.commits_arc)} arc` : ''), true)}
-      ${cell(num(D.git.pushes), plural(D.git.pushes, ['пуш', 'пуша', 'пушей']))}
-      ${cell(num(D.git.prs_created), plural(D.git.prs_created, ['созданный PR', 'созданных PR', 'созданных PR']))}
-    </div>
-    <div class="sub">На чём писали</div>
-    ${chips(D.exts.slice(0, 8).map(e => ['.' + e[0], e[1]]), r => big(r[1]))}
-    <p class="note">Коммиты и пуши посчитаны по успешным командам агентов, строки по правкам файлов. То, что ты делал сам в терминале, сюда не попало.</p>`, D.lines.added + commits > 0);
+  // Claude Code vs Codex, only when both took a real part
+  if (M.both) {
+    const cl = 1 - M.codex, balanced = Math.min(cl, M.codex) >= .35, clWin = cl >= M.codex;
+    const grow = s => Math.min(.62, Math.max(.38, s)).toFixed(2);
+    const half = (name, s, win, rows) => `<div class="half${win ? ' win' : ''}" style="--grow:${grow(s)}">
+      ${A('rise', 2.1, name, 'who')}<div class="a slam pc" style="--d:2.3s">${up(Math.round(s * 100), 2.3)}%</div>${A('rise', 2.9, rows.join('<br>'), 'more')}</div>`;
+    push({word: 'VERSUS', cls: 'bleed', motif: 'none', dur: 9, html: `
+      ${tease(balanced ? 'Один агент хорошо. А два?' : 'У тебя есть любимчик.')}
+      ${half('Claude Code', cl, clWin, [`${big(tk.claude)} токенов`, `${cnt(D.claude.sessions, ['сессия', 'сессии', 'сессий'])}, ${cnt(D.claude.prompts, ['промпт', 'промпта', 'промптов'])}`])}
+      ${half('Codex', M.codex, !clWin, [`${big(tk.codex)} токенов`, `${cnt(D.codex.threads, ['тред', 'треда', 'тредов'])}, ${cnt(D.codex.prompts, ['промпт', 'промпта', 'промптов'])}`,
+        balanced ? 'Сидишь на двух стульях, и на обоих удобно.' : clWin ? 'Codex на подхвате.' : 'Claude Code на подхвате.'])}`});
+  }
 
-  const P = D.prompts;
-  add(T('yellow', 'ink', 'blue', 'paper'), `
-    <div class="kicker">Ты написал</div>
-    <div class="huge">${num(P.count)}</div>
-    <div class="unit">${plural(P.count, ['промпт', 'промпта', 'промптов'])}</div>
-    <p class="lead">Типичный промпт: <b>${cnt(P.median_chars, ['символ', 'символа', 'символов'])}</b>. Самый длинный: ${cnt(P.longest, ['символ', 'символа', 'символов'])}.</p>
-    ${P.phrases.length ? '<div class="sub">Коронные фразы</div>' + chips(P.phrases.slice(0, 8).map(p => ['«' + p[0] + '»', p[1]])) : ''}
-    <div class="grid">
-      ${cell(num(P.interrupts), plural(P.interrupts, ['раз', 'раза', 'раз']) + ' ты прервал агента на полуслове')}
-      ${P.swears ? cell(num(P.swears), plural(P.swears, ['мат', 'мата', 'матов']) + ` в ${cnt(P.swear_prompts, ['промпте', 'промптах', 'промптах'])}`, true) : ''}
-      ${cell(num(P.thanks), plural(P.thanks, ['раз', 'раза', 'раз']) + ' сказал «спасибо»' + (P.thanks === 0 ? '. Ни разу.' : ''))}
-      ${P.images ? cell(num(P.images), plural(P.images, ['картинка', 'картинки', 'картинок']) + ' в промптах') : ''}
-    </div>`, P.count > 0);
+  // models
+  if (D.models.length) {
+    const m0 = D.models[0], loyal = M.topModel >= .8, rows = D.models.slice(0, 5);
+    push({word: 'MODELS', html: `
+      ${tease(D.model_count === 1 ? 'Одна модель на все случаи.' : loyal ? 'В моделях ты из однолюбов.' : M.strongModels >= 3 ? 'Модели у тебя меняются как перчатки.' : 'У тебя есть фаворит.')}
+      ${A('rise', 2, 'Твоя модель номер один', 'kicker')}
+      ${nameBig(m0[0], 2 + rows.length * .42 + .3)}
+      ${A('rise', 2.6 + rows.length * .42, `<b>${pct(m0[1], tk.total)}%</b> всех токенов. ${D.model_count > 1 ? `Всего моделей: ${int(D.model_count)}.` : ''}`, 'lead')}
+      <!--split-->
+      ${rows.length > 1 ? ranked(rows, 2.2, r => pct(r[1], tk.total) + '%', r => M.both ? (r[4] === 'codex' ? 'Codex' : 'Claude') : '') : A('rise', 3.4, 'Другим моделям шанса не дали.', 'note')}`});
+  }
 
-  add(T('violet', 'paper', 'lime', 'ink'), `
-    <div class="kicker">Агенты работали на тебя</div>
-    <div class="huge">${num(hours)}</div>
-    <div class="unit">${plural(hours, ['час', 'часа', 'часов'])}. Это ${dec(hours / 24)} суток</div>
-    <div class="grid">
-      ${cell(num(D.subagents), plural(D.subagents, ['сабагент запущен', 'сабагента запущено', 'сабагентов запущено']), true)}
-      ${cell(num(D.claude.sub_messages, 'big'), 'ответов написали сабагенты Claude: ' + pct(D.claude.sub_messages, D.claude.messages) + '% всех')}
-      ${D.api_errors ? cell(num(D.api_errors), plural(D.api_errors, ['ошибка', 'ошибки', 'ошибок']) + ' API пережито') : ''}
-    </div>
-    <div class="two">
-      ${D.skills.length ? '<div><div class="sub">Скиллы</div>' + chips(D.skills.slice(0, 4)) + '</div>' : ''}
-      ${D.mcp.length ? '<div><div class="sub">MCP-серверы</div>' + chips(D.mcp.filter(m => !m[0].startsWith('ccd_')).slice(0, 4), r => big(r[1])) + '</div>' : ''}
-    </div>
-    <p class="note">Часы суммируются по сессиям: когда параллельно работали пять агентов, час идёт за пять.</p>`, hours > 0);
+  // projects
+  if (D.projects.length) {
+    const p0 = D.projects[0], rows = D.projects.slice(0, 5);
+    push({word: 'PROJECTS', html: `
+      ${tease(D.project_count === 1 ? 'Один проект, и только он.' : M.topProject >= .6 ? 'Один проект забрал почти всё.' : D.project_count >= 15 && M.topProject < .35 ? `${cnt(D.project_count, ['проект', 'проекта', 'проектов'])}. Фокус — это не про тебя.` : 'Вот куда всё ушло.')}
+      ${A('rise', 2, 'Проект номер один', 'kicker')}
+      ${nameBig(p0[0], 2 + rows.length * .42 + .3)}
+      ${A('rise', 2.6 + rows.length * .42, `<b>${pct(p0[1], tk.total)}%</b> токенов${p0[2] ? ` и ${cnt(p0[2], ['промпт', 'промпта', 'промптов'])}` : ''}. ${D.project_count > 1 ? `Всего проектов: ${int(D.project_count)}.` : ''}`, 'lead')}
+      <!--split-->
+      ${rows.length > 1 ? ranked(rows, 2.2, r => big(r[1])) : A('rise', 3.4, 'Зато какой.', 'note')}`});
+  }
 
-  const R = D.records, recs = [];
-  if (R.longest_session) recs.push(['Самая длинная сессия', dec(R.longest_session.hours) + NB + 'ч', `«${esc(R.longest_session.title)}» в ${esc(R.longest_session.project)}`]);
-  if (R.biggest_session) recs.push(['Самая прожорливая сессия', big(R.biggest_session.tokens) + ' токенов', `«${esc(R.biggest_session.title)}»` + (R.priciest_session && R.priciest_session.title === R.biggest_session.title ? `, по ценам API это ${usd(R.priciest_session.usd)}` : '')]);
-  recs.push(['Самый тяжёлый день', day(D.busiest_day.date), big(D.busiest_day.tokens) + ' токенов за сутки']);
-  add(T('ink', 'paper', 'yellow'), `
-    <div class="kicker">Рекорды</div>
-    <div class="records">${recs.map(r => `<div class="rec"><div class="t">${r[0]}</div><div class="v">${r[1]}</div><div class="d">${r[2]}</div></div>`).join('')}</div>`);
+  // clock
+  if (M.chrono) {
+    const hmax = Math.max(...D.hours, 1), wmax = Math.max(...D.weekdays);
+    const [title, why] = {
+      night: ['Сова', `${Math.round(M.night * 100)}% промптов уходит после полуночи. Агенты не спят, ты тоже.`],
+      morning: ['Жаворонок', 'Пока остальные просыпаются, ты уже раздаёшь задачи.'],
+      evening: ['Вечерняя смена', 'День для всего остального, вечер для агентов.'],
+      day: ['Офисный режим', 'Пик приходится на рабочие часы. Дисциплина.'],
+    }[M.chrono];
+    const wk = M.weekend >= .3 ? `Выходные у тебя тоже рабочие: ${Math.round(M.weekend * 100)}% промптов.`
+      : M.weekend <= .1 ? `Зато выходные святы: всего ${Math.round(M.weekend * 100)}% промптов.` : `Любимый день недели: ${WDFULL[D.weekdays.indexOf(wmax)]}.`;
+    push({word: hh(M.peak), cls: 'mid', html: `
+      ${tease('Агенты знают твой режим дня.')}
+      ${A('rise', 2, 'Твой хронотип', 'kicker')}
+      ${nameBig(title, 2.2, 'slam')}
+      ${A('rise', 2.8, why, 'lead')}
+      ${A('rise', 3.2, wk, 'note')}
+      <!--split-->
+      <div class="dial" style="--d0:3.4s">${D.hours.map((h, i) => `<i class="${i === M.peak ? 'peak' : ''}" style="--i:${i};--h:${(h / hmax).toFixed(3)}"></i>`).join('')}
+        <div class="a pop c" style="--d:4.4s">${hh(M.peak)}</div><u>0</u><u>6</u><u>12</u><u>18</u></div>`});
+  }
 
-  add(T('mint', 'ink', 'ink', 'mint'), `
-    <div class="kicker">Если бы ты платил по ценам API</div>
-    <div class="huge">${num(D.cost.usd, 'usd')}</div>
-    <p class="lead">Это только Claude Code: примерно <b>${usd(D.cost.usd / D.period.active_days)}</b> за каждый активный день. Codex стоимость не записывает.</p>
-    <p class="note">Оценка: токены из транскриптов, умноженные на тарифы, которые Claude Code сам записал в логах сессий. На подписке ты столько не платил.</p>`, D.cost.usd > 0);
+  // tools
+  if (D.tool_calls > 0 && D.tools.length) {
+    const fam = n => /^(Bash|exec)/.test(n) ? 'sh' : /^(Read|Grep|Glob|LS)/.test(n) ? 'read' : /^(Edit|Write|MultiEdit|NotebookEdit|apply_patch)/.test(n) ? 'edit' : /browser|chrome|cua|playwright/i.test(n) ? 'web' : 'other';
+    const [n, unit] = huge(D.tool_calls, 2.1);
+    const err = M.toolErr >= .05 ? `Каждый ${Math.round(1 / M.toolErr)}-й вызов падал с ошибкой. Они старались.` : D.tool_errors ? `С ошибкой закончилось всего ${dec(M.toolErr * 100)}% вызовов.` : '';
+    push({word: 'TOOLS', dur: 10, html: `
+      ${tease({sh: 'Твои агенты живут в терминале.', read: 'Твои агенты больше читают, чем пишут.', edit: 'Твои агенты не церемонятся: сразу правят.', web: 'Твои агенты не вылезают из браузера.', other: 'У твоих агентов свои привычки.'}[fam(D.tools[0][0])])}
+      ${A('rise', 2, 'Вызовов инструментов', 'kicker')}
+      ${n}${unit ? A('rise', 2.3, unit, 'unit') : ''}
+      ${err ? A('rise', 2.9, err, 'note') : ''}
+      <!--split-->
+      ${ranked(D.tools.slice(0, 3), 3.1, r => big(r[1]))}
+      ${D.bash.length ? A('rise', 4.8, 'Любимые команды в шелле', 'sub') + chips(D.bash.slice(0, 4), 5, r => big(r[1])) : ''}`});
+  }
 
-  add(T('ink', 'paper', 'lime'), `
-    <div class="card">
-      <h2>${esc(arch)}</h2>
-      <div class="who">${esc(archWhy)}</div>
-      <div class="grid">
-        ${cell(big(tk.total), 'токенов')}
-        ${D.cost.usd ? cell(usd(D.cost.usd), 'по ценам API') : ''}
-        ${cell(int(P.count), plural(P.count, ['промпт', 'промпта', 'промптов']))}
-        ${cell(int(commits), plural(commits, ['коммит', 'коммита', 'коммитов']))}
-        ${cell(int(D.streak.days), plural(D.streak.days, ['день', 'дня', 'дней']) + ' подряд')}
-        ${cell(String(peak).padStart(2, '0') + ':00', 'любимый час')}
-        ${cell(esc(m0[0]), 'модель года')}
-        ${cell(esc(p0[0]), 'проект года')}
-        ${hours ? cell(int(hours), plural(hours, ['час', 'часа', 'часов']) + ' работы агентов') : ''}
+  // code
+  if (D.lines.added + D.lines.removed + M.commits > 0) {
+    const a = D.lines.added, r = D.lines.removed, e0 = D.exts[0];
+    const style = r > a ? ['Чистильщик', 'Удалено больше, чем написано. Лучший код — тот, которого нет.'] : r >= a * .5 ? ['Рефакторинг', 'Агенты переписывают почти столько же, сколько пишут.'] : ['Стройка', 'Агенты в основном строят новое.'];
+    const lang = !e0 ? '' : share(e0[1], D.exts_total) >= .5 ? `Больше половины правок в <b>.${esc(e0[0])}</b>.` : M.langs >= 4 ? `Полиглот: ${M.langs} языков с заметной долей.` : `Чаще всего правился <b>.${esc(e0[0])}</b>.`;
+    const st = [[M.commits, ['коммит', 'коммита', 'коммитов']], [D.git.pushes, ['пуш', 'пуша', 'пушей']], [D.git.prs_created, ['PR создан', 'PR создано', 'PR создано']]].filter(x => x[0] > 0);
+    const len = Math.max(int(a).length, int(r).length) + 1;
+    push({word: 'CODE', dur: 10, html: `
+      ${tease(M.commitsPerDay >= 5 ? 'Агенты коммитят быстрее, чем ты читаешь диффы.' : a + r > 0 ? 'Клавиатура в этом сезоне отдыхала.' : 'А ещё были коммиты.')}
+      ${A('rise', 2, 'Написано руками агентов', 'kicker')}
+      ${a + r > 0 ? `<div class="a slam pm" style="--d:2.2s;--fs:${fsFor(len, 26, 140)}"><span class="hl">+${up(a, 2.2)}</span></div>
+      <div class="a slam pm minus" style="--d:2.6s;--fs:${fsFor(len, 26, 140)}">−${up(r, 2.6)}</div>
+      ${A('rise', 2.9, 'строк. ' + style[0] + '.', 'unit')}${A('rise', 3.3, style[1], 'note')}` : ''}
+      <!--split-->
+      ${st.length ? `<div class="stats">${st.map((x, i) => stat(up(x[0], 3.6 + i * .15), plural(x[0], x[1]), 3.6 + i * .15, i === 0 ? 'hot' : '')).join('')}</div>` : ''}
+      ${lang ? A('rise', 4.4, lang, 'lead') : ''}
+      ${D.exts.length > 1 ? chips(D.exts.slice(0, 6).map(e => ['.' + e[0], null]), 4.7) : ''}`});
+  }
+
+  // prompts
+  if (P.count > 0) {
+    const [n, ] = huge(P.count, 2.1, '', true), med = P.median_chars;
+    const pages = P.chars / 1800;
+    push({word: 'PROMPTS', dur: 10, html: `
+      ${tease(tier(med, [[60, 'Ты не из болтливых.'], [400, 'Ты знаешь, что сказать агенту.'], [Infinity, 'Ты пишешь агентам письма.']]))}
+      ${A('rise', 2, 'От тебя ушло', 'kicker')}
+      ${n}
+      ${A('rise', 2.3, plural(P.count, ['промпт', 'промпта', 'промптов']), 'unit')}
+      ${A('rise', 2.9, `Типичный промпт: <b>${cnt(med, ['символ', 'символа', 'символов'])}</b>. ${tier(med, [[60, 'Короче твита. Агент сам догадается.'], [400, 'Коротко и по делу.'], [Infinity, 'Это уже ТЗ, а не промпт.']])}`, 'lead')}
+      <!--split-->
+      ${P.phrases.length ? A('rise', 3.6, 'Коронные фразы', 'sub') + chips(P.phrases.slice(0, 6).map(p => ['«' + p[0] + '»', p[1]]), 3.8) : ''}
+      ${A('rise', 5, [pages >= 3 ? `Вместе со вставленными логами это ${cnt(pages, ['страница', 'страницы', 'страниц'])} текста.` : '', P.images ? `К промптам приложено ${cnt(P.images, ['картинка', 'картинки', 'картинок'])}.` : ''].filter(Boolean).join(' '), 'note')}`});
+  }
+
+  // manners: thanks vs swearing, interruptions
+  if (P.count >= 30 && P.thanks + P.swears + P.interrupts > 0) {
+    const t = P.thanks, s = P.swears, mx = Math.max(t, s, 1), size = v => `calc(${(20 + 26 * Math.sqrt(v / mx)).toFixed(1)} * var(--u))`;
+    const verdict = t === 0 && s === 0 ? 'Ни «спасибо», ни мата. Только по делу.' : s === 0 ? 'Ни одного мата. Агентам с тобой спокойно.'
+      : t === 0 ? `Ни одного «спасибо». Зато ${cnt(s, ['мат', 'мата', 'матов'])}.` : t >= s ? 'Пряник побеждает кнут. Агенты это запомнят.' : 'Кнут побеждает пряник.';
+    const stop = M.stopRate >= .07 ? `И ещё ${cnt(P.interrupts, ['раз', 'раза', 'раз'])} агент был прерван на полуслове. Терпение — не твоя сильная сторона.`
+      : P.interrupts ? `Прерываний на полуслове: ${int(P.interrupts)}.` : 'И ни одного прерывания на полуслове.';
+    push({word: 'MANNERS', cls: 'mid', html: `
+      ${tease(any(['А как ты с ними разговариваешь?', 'Теперь о манерах.']))}
+      ${A('rise', 2, 'Кнут и пряник', 'kicker')}
+      <div class="duo">
+        <div class="a pop orb" style="--d:2.4s"><i style="--s:${size(t)}">${up(t, 2.4)}</i>«спасибо»</div>
+        <div class="a pop orb hot" style="--d:2.8s"><i style="--s:${size(s)}">${up(s, 2.8)}</i>${plural(s, ['мат', 'мата', 'матов'])}</div>
       </div>
-      <div class="foot"><span>Vibecoding Wrapped</span><span>${day(D.period.from)} — ${day(D.period.to)} ${D.period.to.slice(0, 4)}</span></div>
-    </div>`);
+      <!--split-->
+      ${A('rise', 3.5, verdict, 'lead')}
+      ${A('rise', 4.2, stop + (P.please ? ` «Пожалуйста» прозвучало ${cnt(P.please, ['раз', 'раза', 'раз'])}.` : ''), 'note')}`});
+  }
+
+  // agents at work
+  if (M.hours >= 1) {
+    const [n, ] = huge(M.hours, 2.1, '', true);
+    const cmp = M.hours >= 320 ? `Это ${dec(M.hours / 160)} месяца работы фулл-тайм.` : M.hours >= 48 ? `Это ${dec(M.hours / 24)} суток без перерыва.` : 'И ни одной жалобы на переработки.';
+    const st = [[D.subagents, ['сабагент запущен', 'сабагента запущено', 'сабагентов запущено'], 'hot'], [D.api_errors, ['ошибка API пережита', 'ошибки API пережито', 'ошибок API пережито'], '']].filter(x => x[0] > 0);
+    const mcp = D.mcp.filter(m => !m[0].startsWith('ccd_'));
+    push({word: 'AGENTS', dur: 10, html: `
+      ${tease(tier(D.subagents, [[20, 'Агенты работали, пока у тебя были другие дела.'], [500, 'Одного агента тебе мало.'], [Infinity, 'Ты уже не кодишь. Ты руководишь.']]))}
+      ${A('rise', 2, 'Агенты отработали на тебя', 'kicker')}
+      ${n}
+      ${A('rise', 2.3, plural(M.hours, ['час', 'часа', 'часов']), 'unit')}
+      ${A('rise', 2.9, cmp, 'lead')}
+      ${A('rise', 3.2, 'Часы суммируются по сессиям: пять агентов за час дают пять часов.', 'note')}
+      <!--split-->
+      ${st.length ? `<div class="stats">${st.map((x, i) => stat(up(x[0], 3.4 + i * .15), plural(x[0], x[1]), 3.4 + i * .15, x[2])).join('')}</div>` : ''}
+      ${D.skills.length ? A('rise', 4, 'Скиллы', 'sub') + chips(D.skills.slice(0, 3), 4.2) : ''}
+      ${mcp.length ? A('rise', 4.6, 'MCP-серверы', 'sub') + chips(mcp.slice(0, 3), 4.8, r => big(r[1])) : ''}`});
+  }
+
+  // records
+  {
+    const R = D.records || {}, recs = [];
+    if (R.longest_session) recs.push(['Самая длинная сессия', dec(R.longest_session.hours) + NB + 'ч', `«${esc(R.longest_session.title)}»`]);
+    if (R.biggest_session && (!R.longest_session || R.biggest_session.title !== R.longest_session.title)) recs.push(['Самая прожорливая сессия', big(R.biggest_session.tokens), `токенов, «${esc(R.biggest_session.title)}»`]);
+    recs.push(['Самый тяжёлый день', day(D.busiest_day.date), big(D.busiest_day.tokens) + ' токенов за сутки']);
+    if (P.longest >= 2000) recs.push(['Самый длинный промпт', big(P.longest), plural(P.longest >= 1e4 ? 5 : P.longest, ['символ', 'символа', 'символов']) + '. Кто-то вставил лог целиком.']);
+    push({word: 'RECORDS', html: `
+      ${tease('Немного рекордов.')}
+      ${A('rise', 2, 'Рекорды', 'kicker')}
+      <div class="recs">${recs.slice(0, 4).map((r, i) => `<div class="a slam rec" style="--d:${2.3 + i * .6}s"><div class="t">${r[0]}</div><div class="v">${r[1]}</div><div class="d">${r[2]}</div></div>`).join('')}</div>`});
+  }
+
+  // money
+  if (D.cost.usd >= 1) {
+    const c = D.cost.usd, [n, ] = huge(c, 2.1, '$', true);
+    const lines = [`Примерно <b>${usd(c / D.period.active_days)}</b> за каждый активный день.`];
+    if (D.claude.prompts) lines.push(`Один твой промпт в среднем тянул на <b>${usd(c / D.claude.prompts)}</b>.`);
+    push({word: 'MONEY', html: `
+      ${tease(tier(c, [[100, 'Счёт вышел скромный.'], [2000, 'А теперь о деньгах.'], [20000, 'Сядь, если стоишь.'], [Infinity, 'Финдиректору это лучше не показывать.']]))}
+      ${A('rise', 2, 'По ценам API это стоило бы', 'kicker')}
+      ${n}
+      ${A('rise', 2.8, lines.join(' '), 'lead')}
+      ${c >= 400 ? A('rise', 3.4, `Или ${cnt(c / 200, ['месяц', 'месяца', 'месяцев'])} подписки за $200.`, 'lead') : ''}
+      ${A('rise', 4, `Только Claude Code${D.sources.codex ? ', Codex стоимость не записывает' : ''}. Это оценка по токенам и тарифам из логов, на подписке столько не платят.`, 'note')}`});
+  }
+
+  // the reveal
+  {
+    const colors = ['var(--lime)', 'var(--pink)', 'var(--yellow)', 'var(--mint)', 'var(--paper)', 'var(--orange)'];
+    const conf = Array.from({length: 44}, (_, i) => { const ang = rnd() * 6.283, dist = 30 + rnd() * 70;
+      return `<i style="--c:${colors[i % colors.length]};--x:calc(${(Math.cos(ang) * dist).toFixed(1)} * var(--u));--y:calc(${(Math.sin(ang) * dist * 1.3 - 20).toFixed(1)} * var(--u));--r:${Math.round(rnd() * 900 - 450)}deg;--d:${(4.1 + rnd() * .25).toFixed(2)}s"></i>`; }).join('');
+    push({theme: 'violet', motif: 'burst', word: 'YOU', cls: 'mid', dur: 11, html: `
+      ${tease('А теперь главное.')}
+      <div class="confetti">${conf}</div>
+      ${A('rise', 2, 'Твой тип вайбкодера', 'kicker')}
+      <div class="a pop name" id="arch" style="--d:2.3s;--fs:11.5;height:3.1em;display:grid;place-items:center" data-final="${esc(arch)}">${esc(arch)}</div>
+      ${A('rise', 4.4, archWhy, 'lead')}
+      ${bdg.length ? chips(bdg.slice(0, 6).map(b => [b, null]), 5) : ''}`,
+      onShow(el, later) {
+        const node = el.querySelector('#arch'), final = node.dataset.final, pool = ALL_TYPES.filter(t => t !== final);
+        let k = 0;
+        const spin = () => { if (k++ < 14) { node.textContent = pool[k % pool.length]; later(spin, 70 + k * 9); } else node.textContent = final; };
+        later(spin, 2300);
+      }});
+  }
+
+  // the card to keep
+  push({theme: 'ink', motif: 'blobs', cls: 'fin', last: true, html: `
+    <div class="a pop card" style="--d:.3s">
+      ${A('rise', .5, 'Vibecoding Wrapped ' + yr, 'kicker')}
+      <h2 style="margin-top:calc(2 * var(--u))">${esc(arch)}</h2>
+      ${bdg.length ? `<div class="chips">${bdg.slice(0, 4).map(b => `<span class="chip">${esc(b)}</span>`).join('')}</div>` : ''}
+      <div class="stats">${summary(M).map(s => `<div class="stat"><div class="n">${esc(s[0]).replace(/\u00a0(?=\D)/g, ' ')}</div><div class="l">${esc(s[1])}</div></div>`).join('')}</div>
+      <div class="foot"><span>${day(D.period.from)} — ${day(D.period.to)}</span><span>${srcNames}</span></div>
+    </div>
+    <!--split-->
+    <div class="a rise btns" style="--d:1s"><button class="btn" data-ui id="save">Сохранить картинку</button><button class="btn ghost" data-ui id="again">Ещё раз</button></div>
+    ${A('rise', 1.2, 'Собрать свой можно одной командой, адрес внизу.', 'note')}`});
+
+  // colours, backgrounds and transitions: shuffled by the data, never two alike in a row
+  const themes = shuffle(['lime', 'pink', 'blue', 'violet', 'orange', 'paper', 'mint', 'yellow', 'night', 'coal']);
+  const motifs = shuffle(MOTIFS), enters = shuffle(ENTERS);
+  S.forEach((s, i) => {
+    if (!s.theme) {
+      const near = [S[i - 1] && S[i - 1].theme, S[i + 1] && S[i + 1].theme].filter(Boolean).map(t => THEMES[t][0]);
+      const k = themes.findIndex(t => !near.includes(THEMES[t][0]));
+      s.theme = themes.splice(k < 0 ? 0 : k, 1)[0];
+      themes.push(s.theme);
+    }
+    s.motif = s.motif || motifs[i % motifs.length];
+    s.enter = i ? enters[i % enters.length] : 'e-zoom';
+    s.dur = s.dur || 9;
+  });
+  return {S, M, arch, bdg};
+}
+
+// the eight numbers for the final card and the saved picture
+function summary(M) {
+  const out = [[big(D.tokens.total), 'токенов']];
+  if (D.cost.usd >= 1) out.push([usd(D.cost.usd), 'по ценам API']);
+  if (D.prompts.count) out.push([int(D.prompts.count), plural(D.prompts.count, ['промпт', 'промпта', 'промптов'])]);
+  if (M.commits) out.push([int(M.commits), plural(M.commits, ['коммит', 'коммита', 'коммитов'])]);
+  out.push([int(D.period.active_days), plural(D.period.active_days, ['активный день', 'активных дня', 'активных дней'])]);
+  if (D.streak.days >= 2) out.push([int(D.streak.days), plural(D.streak.days, ['день', 'дня', 'дней']) + ' подряд']);
+  if (M.hours >= 1) out.push([int(M.hours), plural(M.hours, ['час', 'часа', 'часов']) + ' работы агентов']);
+  if (M.chrono) out.push([hh(M.peak), 'любимый час']);
+  if (D.models[0]) out.push([D.models[0][0], 'модель номер один']);
+  if (D.projects[0]) out.push([D.projects[0][0], 'проект номер один']);
+  return out.slice(0, 8);
+}
+
+function bgHtml(s) {
+  if (s.motif === 'none') return '';
+  if (s.motif === 'marquee') { const w = ((s.word || 'WRAPPED') + ' ').repeat(8); return `<div class="bg m-marquee"><span>${w}</span><span>${w}</span></div>`; }
+  if (s.motif === 'blobs') return '<div class="bg m-blobs"><span></span><span></span><span></span></div>';
+  if (s.motif === 'eq') return '<div class="bg m-eq">' + Array.from({length: 12}, () => `<span style="--t:${(.5 + rnd() * .9).toFixed(2)}s"></span>`).join('') + '</div>';
+  return `<div class="bg m-${s.motif}"></div>`;
+}
+
+// 1080x1920 picture of the final card, drawn by hand so the page stays dependency-free
+function drawCard(deck) {
+  const W = 1080, H = 1920, c = document.createElement('canvas'), x = c.getContext('2d'), F = 'system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
+  c.width = W; c.height = H;
+  const g = x.createLinearGradient(0, 0, W, H); g.addColorStop(0, '#7a3cff'); g.addColorStop(.5, '#2b3bff'); g.addColorStop(1, '#ff4fa3');
+  x.fillStyle = g; x.fillRect(0, 0, W, H);
+  x.globalAlpha = .12; x.strokeStyle = '#fff'; x.lineWidth = 34;
+  for (let r = 120; r < 900; r += 90) { x.beginPath(); x.arc(W + 60, -40, r, 0, 7); x.stroke(); }
+  x.globalAlpha = 1; x.fillStyle = '#fff'; x.textBaseline = 'top';
+  const wrap = (text, px, weight, left, top, width, lh) => {
+    x.font = `${weight} ${px}px ${F}`;
+    let line = '', y = top;
+    for (const w of String(text).split(' ')) { if (line && x.measureText(line + ' ' + w).width > width) { x.fillText(line, left, y); y += px * lh; line = w; } else line = line ? line + ' ' + w : w; }
+    x.fillText(line, left, y); return y + px * lh;
+  };
+  x.globalAlpha = .85; wrap('VIBECODING WRAPPED ' + D.period.to.slice(0, 4), 40, 800, 80, 110, W - 160, 1.2); x.globalAlpha = 1;
+  let y = wrap(deck.arch, 124, 900, 80, 190, W - 160, 1.02) + 30;
+  let bx = 80;
+  x.font = `800 38px ${F}`;
+  for (const b of deck.bdg.slice(0, 5)) {
+    const w = x.measureText(b).width + 56;
+    if (bx + w > W - 80) { bx = 80; y += 86; }
+    x.globalAlpha = .2; x.beginPath(); x.roundRect(bx, y, w, 68, 34); x.fill(); x.globalAlpha = 1; x.fillText(b, bx + 28, y + 14); bx += w + 16;
+  }
+  y += deck.bdg.length ? 130 : 20;
+  const cells = summary(deck.M), cw = (W - 160 - 28) / 2, ch = Math.min(250, (H - y - 200) / Math.ceil(cells.length / 2) - 28);
+  cells.forEach((s, i) => {
+    const cx = 80 + (i % 2) * (cw + 28), cy = y + Math.floor(i / 2) * (ch + 28);
+    x.globalAlpha = .16; x.beginPath(); x.roundRect(cx, cy, cw, ch, 44); x.fill(); x.globalAlpha = 1;
+    let px = 84; x.font = `900 ${px}px ${F}`;
+    while (px > 40 && x.measureText(s[0]).width > cw - 72) { px -= 4; x.font = `900 ${px}px ${F}`; }
+    x.fillText(s[0], cx + 36, cy + 40);
+    x.globalAlpha = .85; x.font = `700 36px ${F}`; x.fillText(s[1], cx + 36, cy + ch - 84, cw - 72); x.globalAlpha = 1;
+  });
+  x.globalAlpha = .8; x.font = `700 34px ${F}`;
+  x.fillText(`${day(D.period.from)} — ${day(D.period.to)}`, 80, H - 150);
+  x.globalAlpha = 1; x.font = `800 36px ${F}`; x.fillText('github.com/alllexey-dev/vibecoding-wrapped', 80, H - 100);
+  return c;
+}
+function savePicture(deck) {
+  drawCard(deck).toBlob(blob => { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'vibecoding-wrapped.png'; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000); });
 }
 
 function mount() {
-  const deck = document.getElementById('deck'), prog = document.getElementById('progress');
-  if (!D) { deck.innerHTML = '<section class="slide on" style="--bg:var(--ink);--fg:var(--paper);--ac:var(--lime)"><div class="in"><p class="lead">Нет данных. Запусти <b>python3 wrapped.py</b>: он соберёт страницу заново.</p></div></section>'; return; }
-  build();
-  deck.innerHTML = slides.map(s => `<section class="slide" style="${s.theme}"><div class="in">${s.html}</div></section>`).join('');
-  prog.innerHTML = slides.map(() => '<i></i>').join('');
-  const els = [...deck.children], ticks = [...prog.children];
+  const stage = document.getElementById('stage'), prog = document.getElementById('progress'), hud = document.getElementById('hud'), backdrop = document.getElementById('backdrop');
+  if (!D) { stage.insertAdjacentHTML('beforeend', '<section class="slide active" style="--bg:var(--ink);--fg:var(--paper)"><div class="in"><p class="lead">Нет данных. Запусти <b>python3 wrapped.py</b>, он соберёт страницу заново.</p></div></section>'); return; }
+  seed = (Math.round(D.tokens.total % 2147483647) ^ D.prompts.count * 7919 ^ D.period.active_days * 104729) | 0;
+  const deck = build(), S = deck.S;
   const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
-  const countUp = el => {
-    const end = +el.dataset.n, f = FMT[el.dataset.f];
-    if (still || !end) return;
-    const t0 = performance.now(), dur = 1300;
-    const step = t => { const k = Math.min(1, (t - t0) / dur); el.textContent = f(end * (1 - Math.pow(1 - k, 4))); if (k < 1) requestAnimationFrame(step); };
-    requestAnimationFrame(step);
-  };
-  let current = 0;
-  // Plain scroll check instead of IntersectionObserver: nothing stays hidden if a callback is missed.
-  const update = () => {
-    const vh = innerHeight;
-    let best = 0, bestVis = -1;
-    els.forEach((el, i) => {
-      const r = el.getBoundingClientRect(), vis = Math.min(r.bottom, vh) - Math.max(r.top, 0);
-      if (vis > bestVis) { bestVis = vis; best = i; }
-      if (vis > vh * .4 && !el.classList.contains('on')) { el.classList.add('on'); el.querySelectorAll('[data-n]').forEach(countUp); }
-    });
-    current = best;
-    ticks.forEach((t, i) => t.classList.toggle('done', i <= current));
-  };
-  addEventListener('scroll', update, {passive: true});
-  addEventListener('resize', update);
-  update();
-  const go = i => els[Math.max(0, Math.min(els.length - 1, i))].scrollIntoView();
-  ticks.forEach((t, i) => t.addEventListener('click', () => go(i)));
-  addEventListener('keydown', e => {
-    if (['ArrowDown', 'ArrowRight', 'PageDown', ' '].includes(e.key)) { e.preventDefault(); go(current + 1); }
-    else if (['ArrowUp', 'ArrowLeft', 'PageUp'].includes(e.key)) { e.preventDefault(); go(current - 1); }
+  stage.classList.toggle('still', still);
+  // head and body of a slide: stacked in a story, side by side on a wide screen
+  const inner = html => { const [hd, bd] = html.split('<!--split-->');
+    return bd && bd.trim() ? `<div class="in cols"><div class="hd">${hd}</div><div class="bd">${bd}</div></div>` : `<div class="in solo">${hd}${bd || ''}</div>`; };
+  S.forEach(s => {
+    const [bg, fg, ac, on] = THEMES[s.theme];
+    stage.insertAdjacentHTML('beforeend', `<section class="slide ${s.cls || ''}" style="--bg:var(--${bg});--fg:var(--${fg});--ac:var(--${ac});--on:var(--${on})">${bgHtml(s)}${s.cls === 'bleed' ? s.html : inner(s.html)}</section>`);
   });
+  prog.innerHTML = S.map(() => '<i><b></b></i>').join('');
+  const els = [...stage.querySelectorAll('.slide')], ticks = [...prog.children];
+  let cur = -1, timers = [], userPaused = false, holding = false;
+  const later = (fn, ms) => timers.push(setTimeout(fn, ms));
+  const setPaused = () => { const p = userPaused || holding || document.hidden; stage.classList.toggle('paused', p); hud.textContent = userPaused ? '▶' : 'II'; };
+
+  function countUp(el) {
+    const end = +el.dataset.n, dp = +el.dataset.dp, pre = el.dataset.pre || '';
+    if (still || !end) return;
+    el.textContent = fmtv(0, dp, pre);
+    later(() => {
+      const t0 = performance.now(), dur = 1400;
+      const step = t => { const k = Math.min(1, (t - t0) / dur); el.textContent = fmtv(end * (1 - Math.pow(1 - k, 4)), dp, pre); if (k < 1 && el.isConnected && els[cur].contains(el)) requestAnimationFrame(step); else el.textContent = fmtv(end, dp, pre); };
+      requestAnimationFrame(step);
+    }, +el.dataset.delay || 0);
+  }
+
+  // safety net: a slide that is too tall for the stage is scaled down to fit
+  function fit(el) {
+    const box = el && el.querySelector(':scope > .in');
+    if (!box) return;
+    box.style.transform = '';
+    const cs = getComputedStyle(el), room = el.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom);
+    if (box.offsetHeight > room) box.style.transform = `scale(${(room / box.offsetHeight).toFixed(3)})`;
+  }
+
+  // story (9:16) or wide layout; wide is the default on a landscape screen, the choice is remembered
+  const modeBox = document.getElementById('mode'), canWide = () => innerWidth >= 760 && innerWidth / innerHeight >= 1.25;
+  let layout = null;
+  try { layout = localStorage.getItem('vw-layout'); } catch (e) {}
+  function applyLayout() {
+    const wide = canWide() && (layout || 'wide') === 'wide';
+    stage.classList.toggle('wide', wide);
+    modeBox.hidden = !canWide();
+    modeBox.querySelectorAll('button').forEach(b => b.classList.toggle('on', (b.dataset.m === 'wide') === wide));
+    if (cur >= 0) fit(els[cur]);
+  }
+  modeBox.addEventListener('click', e => {
+    const b = e.target.closest('button'); if (!b) return;
+    layout = b.dataset.m;
+    try { localStorage.setItem('vw-layout', layout); } catch (e) {}
+    applyLayout();
+  });
+  addEventListener('resize', applyLayout);
+
+  function show(i, back) {
+    i = Math.max(0, Math.min(S.length - 1, i));
+    if (i === cur) return;
+    timers.forEach(clearTimeout); timers = [];
+    els.forEach(e => e.classList.remove('leaving', 'e-back', ...ENTERS));
+    if (cur >= 0) { els[cur].classList.remove('active'); els[cur].classList.add('leaving'); const old = els[cur]; later(() => old.classList.remove('leaving'), 800); }
+    const el = els[i], s = S[i], [bg, fg] = THEMES[s.theme];
+    el.classList.add(back ? 'e-back' : s.enter, 'active');
+    stage.style.setProperty('--fg', `var(--${fg})`);
+    stage.style.setProperty('--bgc', `var(--${bg})`);
+    backdrop.style.setProperty('--bg', `var(--${bg})`);
+    ticks.forEach((t, k) => { t.classList.toggle('done', k < i); t.classList.remove('cur'); });
+    void ticks[i].offsetWidth;
+    ticks[i].style.setProperty('--dur', s.dur + 's');
+    if (!s.last && !still) ticks[i].classList.add('cur'); else if (s.last) ticks[i].classList.add('done');
+    cur = i;
+    fit(el);
+    el.querySelectorAll('[data-n]').forEach(countUp);
+    if (s.onShow && !still) s.onShow(el, later);
+  }
+  prog.addEventListener('animationend', e => { if (e.animationName === 'fill') show(cur + 1); });
+
+  // tap right to go on, left to go back, hold to pause
+  let downAt = 0, holdTimer = 0;
+  stage.addEventListener('pointerdown', e => {
+    if (e.target.closest('[data-ui]')) return;
+    downAt = performance.now();
+    holdTimer = setTimeout(() => { holding = true; setPaused(); }, 220);
+  });
+  const release = e => {
+    clearTimeout(holdTimer);
+    if (!downAt) return;
+    const wasHold = holding; holding = false; downAt = 0; setPaused();
+    if (wasHold || e.type !== 'pointerup') return;
+    const r = stage.getBoundingClientRect();
+    if ((e.clientX - r.left) / r.width < .3) show(cur - 1, true); else show(cur + 1);
+  };
+  stage.addEventListener('pointerup', release);
+  stage.addEventListener('pointercancel', release);
+  stage.addEventListener('pointerleave', release);
+  hud.addEventListener('click', () => { userPaused = !userPaused; setPaused(); });
+  addEventListener('keydown', e => {
+    if (['ArrowRight', 'ArrowDown', 'PageDown'].includes(e.key)) { e.preventDefault(); show(cur + 1); }
+    else if (['ArrowLeft', 'ArrowUp', 'PageUp'].includes(e.key)) { e.preventDefault(); show(cur - 1, true); }
+    else if (e.key === ' ') { e.preventDefault(); userPaused = !userPaused; setPaused(); }
+  });
+  document.addEventListener('visibilitychange', setPaused);
+  stage.querySelector('#again').addEventListener('click', () => { userPaused = false; setPaused(); show(0, true); });
+  stage.querySelector('#save').addEventListener('click', () => savePicture(deck));
+  window.wrapped = {show, count: S.length, deck, drawCard};   // handy in the console
+  applyLayout();
+  show(0);
 }
 mount();
 </script>
