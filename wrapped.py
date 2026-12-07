@@ -775,12 +775,10 @@ TEMPLATE = r'''<!doctype html>
   .wide .recs { grid-template-columns: 1fr 1fr; gap: calc(8 * var(--u)) calc(10 * var(--u)); }
   .wide .bd .sub { margin-top: calc(4 * var(--u)); }
   .wide .fin .in.cols { grid-template-columns: minmax(0, calc(122 * var(--u))) minmax(0, calc(42 * var(--u))); gap: 0 calc(8 * var(--u)); }
-  .wide .fin .card { padding: calc(5 * var(--u)) calc(6 * var(--u)); }
-  .wide .fin .card .stats { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: calc(1.6 * var(--u)); margin-top: calc(3.4 * var(--u)); }
-  .wide .fin .card .stat { padding: calc(2.2 * var(--u)); }
-  .wide .fin .card .stat .n { font-size: calc(4.3 * var(--u)); }
-  .wide .fin .card .chip { font-size: calc(2.8 * var(--u)); }
-  .wide .fin .card .foot { margin-top: calc(3.4 * var(--u)); }
+  .wide .fin .card .stats { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .wide .fin .card .stat .n { font-size: calc(4.6 * var(--u)); }
+  .wide .fin .card .sky { height: calc(9 * var(--u)); }
+  .wide .fin .card .foot { font-size: calc(2.9 * var(--u)); }
   .wide .fin .btns { flex-direction: column; }
   .wide .slide.bleed { flex-direction: row; padding: 0; }
   .wide .half, .wide .half:first-child, .wide .half:last-child { padding: 0 calc(12 * var(--u)); }
@@ -896,15 +894,21 @@ TEMPLATE = r'''<!doctype html>
   .rec .v { font-size: calc(11 * var(--u)); font-weight: 900; letter-spacing: -.04em; line-height: 1.02; margin: calc(1 * var(--u)) 0; }
   .rec .d { font-size: calc(4 * var(--u)); font-weight: 700; opacity: .85; line-height: 1.25; overflow-wrap: break-word; }
 
-  .card { border-radius: calc(7 * var(--u)); padding: calc(6 * var(--u)); background: linear-gradient(150deg, var(--violet), var(--blue) 48%, var(--pink) 112%); color: #fff; box-shadow: 0 calc(6 * var(--u)) calc(16 * var(--u)) rgba(0,0,0,.45); }
-  .card h2 { font-size: calc(9 * var(--u)); font-weight: 900; letter-spacing: -.04em; line-height: 1; }
-  .card .stats { gap: calc(2 * var(--u)); margin-top: calc(4 * var(--u)); }
-  .card .stat { background: rgba(255,255,255,.15); padding: calc(3.2 * var(--u)); border-radius: calc(4 * var(--u)); }
-  .card .stat .n { font-size: calc(6.4 * var(--u)); white-space: normal; overflow-wrap: break-word; }
-  .card .stat .l { font-size: calc(3.1 * var(--u)); margin-top: calc(1 * var(--u)); }
-  .card .chips { margin-top: calc(3 * var(--u)); gap: calc(1.4 * var(--u)); }
-  .card .chip { font-size: calc(3.1 * var(--u)); border-width: calc(.35 * var(--u)); padding: calc(.8 * var(--u)) calc(2.4 * var(--u)); }
-  .card .foot { font-size: calc(3 * var(--u)); font-weight: 700; opacity: .8; margin-top: calc(4 * var(--u)); display: flex; justify-content: space-between; gap: calc(2 * var(--u)); }
+  /* the card to keep: one flat colour, ink type, rules instead of tiles */
+  .card { padding: calc(5 * var(--u)) calc(6 * var(--u)); border-radius: calc(4 * var(--u)); background: var(--cb, var(--lime)); color: var(--ink); }
+  .card .top { display: flex; justify-content: space-between; gap: calc(2 * var(--u)); font-size: calc(3.2 * var(--u)); font-weight: 800; text-transform: uppercase; letter-spacing: .06em;
+               padding-bottom: calc(2.2 * var(--u)); border-bottom: calc(.7 * var(--u)) solid currentColor; }
+  .card h2 { font-size: calc(9.4 * var(--u)); font-weight: 900; letter-spacing: -.045em; line-height: .96; margin-top: calc(3.5 * var(--u)); }
+  .card .tags { display: flex; flex-wrap: wrap; gap: calc(1.2 * var(--u)); margin-top: calc(3 * var(--u)); }
+  .card .tags span { font-size: calc(2.9 * var(--u)); font-weight: 800; padding: calc(.8 * var(--u)) calc(2.2 * var(--u)); border-radius: 99px; background: var(--ink); color: var(--cb, var(--lime)); white-space: nowrap; }
+  .card .stats { gap: 0 calc(4 * var(--u)); margin-top: calc(3.5 * var(--u)); }
+  .card .stat { background: none; border-radius: 0; padding: calc(1.8 * var(--u)) 0 calc(1.9 * var(--u)); border-top: calc(.35 * var(--u)) solid currentColor; }
+  .card .stat .n { font-size: calc(6.2 * var(--u)); white-space: normal; overflow-wrap: break-word; }
+  .card .stat .l { font-size: calc(3 * var(--u)); margin-top: calc(.4 * var(--u)); opacity: .75; }
+  .card .sky { display: block; width: 100%; height: calc(10 * var(--u)); box-sizing: border-box; padding-top: calc(2 * var(--u)); fill: currentColor;
+               border-top: calc(.35 * var(--u)) solid currentColor; border-bottom: calc(.7 * var(--u)) solid currentColor; }
+  .card .foot { font-size: calc(2.5 * var(--u)); font-weight: 800; text-transform: uppercase; letter-spacing: .03em; margin-top: calc(2.2 * var(--u)); display: flex; flex-wrap: wrap; justify-content: space-between; gap: calc(.6 * var(--u)) calc(2 * var(--u)); }
+  .card .foot span { white-space: nowrap; }
   .btns { display: flex; gap: calc(2.4 * var(--u)); margin-top: calc(5 * var(--u)); }
   .btn { flex: 1; font: inherit; font-size: calc(4 * var(--u)); font-weight: 800; padding: calc(3.2 * var(--u)) calc(2 * var(--u)); border-radius: 99px; border: calc(.5 * var(--u)) solid var(--fg); background: var(--fg); color: var(--bg); cursor: pointer; }
   .btn.ghost { background: transparent; color: var(--fg); }
@@ -1373,12 +1377,14 @@ function build() {
   }
 
   // the card to keep
-  push({theme: 'ink', motif: 'blobs', cls: 'fin', last: true, html: `
-    <div class="a pop card" style="--d:.3s">
-      ${A('rise', .5, 'Vibecoding Wrapped ' + yr, 'kicker')}
-      <h2 style="margin-top:calc(2 * var(--u))">${esc(arch)}</h2>
-      ${bdg.length ? `<div class="chips">${bdg.slice(0, 4).map(b => `<span class="chip">${esc(b)}</span>`).join('')}</div>` : ''}
+  const cardBg = any(['lime', 'pink', 'orange', 'mint', 'yellow']), sky = skyline();
+  push({theme: 'ink', motif: 'none', cls: 'fin', last: true, html: `
+    <div class="a pop card" style="--d:.3s;--cb:var(--${cardBg})">
+      <div class="top"><span>Vibecoding Wrapped</span><span>${yr}</span></div>
+      <h2>${esc(arch)}</h2>
+      ${bdg.length ? `<div class="tags">${bdg.slice(0, 4).map(b => `<span>${esc(b)}</span>`).join('')}</div>` : ''}
       <div class="stats">${summary(M).map(s => `<div class="stat"><div class="n">${esc(s[0]).replace(/\u00a0(?=\D)/g, ' ')}</div><div class="l">${esc(s[1])}</div></div>`).join('')}</div>
+      <svg class="sky" viewBox="0 0 ${sky.length} 1" preserveAspectRatio="none" aria-hidden="true"><path d="M0 1${sky.map((h, i) => `V${(1 - h).toFixed(3)}H${i + 1}`).join('')}V1Z"/></svg>
       <div class="foot"><span>${day(D.period.from)} — ${day(D.period.to)}</span><span>${srcNames}</span></div>
     </div>
     <!--split-->
@@ -1399,7 +1405,7 @@ function build() {
     s.enter = i ? enters[i % enters.length] : 'e-zoom';
     s.dur = s.dur || 9;
   });
-  return {S, M, arch, bdg};
+  return {S, M, arch, bdg, cardBg, sky, srcNames};
 }
 
 // the eight numbers for the final card and the saved picture
@@ -1425,43 +1431,71 @@ function bgHtml(s) {
   return `<div class="bg m-${s.motif}"></div>`;
 }
 
+// one bar per day of the period (the last year at most), as tall as that day's share of the busiest one
+function skyline() {
+  const to = new Date(D.period.to + 'T12:00'), d = new Date(D.period.from + 'T12:00'), out = [];
+  if ((to - d) / 864e5 > 365) { d.setTime(to.getTime()); d.setDate(d.getDate() - 365); }
+  const mx = Math.max(...Object.values(D.days).map(v => v[0] + v[1]), 1);
+  for (; d <= to; d.setDate(d.getDate() + 1)) {
+    const v = D.days[d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0')];
+    out.push(v && v[0] + v[1] ? Math.max(.1, Math.sqrt((v[0] + v[1]) / mx)) : 0);
+  }
+  return out;
+}
+
 // 1080x1920 picture of the final card, drawn by hand so the page stays dependency-free
 function drawCard(deck) {
-  const W = 1080, H = 1920, c = document.createElement('canvas'), x = c.getContext('2d'), F = 'system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
+  const W = 1080, H = 1920, P = 84, c = document.createElement('canvas'), x = c.getContext('2d'), F = 'system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
+  const css = getComputedStyle(document.documentElement), bg = css.getPropertyValue('--' + deck.cardBg).trim() || '#c6ff3d', ink = css.getPropertyValue('--ink').trim() || '#0b0b0f';
   c.width = W; c.height = H;
-  const g = x.createLinearGradient(0, 0, W, H); g.addColorStop(0, '#7a3cff'); g.addColorStop(.5, '#2b3bff'); g.addColorStop(1, '#ff4fa3');
-  x.fillStyle = g; x.fillRect(0, 0, W, H);
-  x.globalAlpha = .12; x.strokeStyle = '#fff'; x.lineWidth = 34;
-  for (let r = 120; r < 900; r += 90) { x.beginPath(); x.arc(W + 60, -40, r, 0, 7); x.stroke(); }
-  x.globalAlpha = 1; x.fillStyle = '#fff'; x.textBaseline = 'top';
+  x.fillStyle = bg; x.fillRect(0, 0, W, H);
+  x.fillStyle = ink; x.textBaseline = 'top';
   const wrap = (text, px, weight, left, top, width, lh) => {
     x.font = `${weight} ${px}px ${F}`;
     let line = '', y = top;
     for (const w of String(text).split(' ')) { if (line && x.measureText(line + ' ' + w).width > width) { x.fillText(line, left, y); y += px * lh; line = w; } else line = line ? line + ' ' + w : w; }
     x.fillText(line, left, y); return y + px * lh;
   };
-  x.globalAlpha = .85; wrap('VIBECODING WRAPPED ' + D.period.to.slice(0, 4), 40, 800, 80, 110, W - 160, 1.2); x.globalAlpha = 1;
-  let y = wrap(deck.arch, 124, 900, 80, 190, W - 160, 1.02) + 30;
-  let bx = 80;
-  x.font = `800 38px ${F}`;
+  const right = (text, y) => x.fillText(text, W - P - x.measureText(text).width, y);
+  // header
+  x.font = `800 38px ${F}`; x.fillText('VIBECODING WRAPPED', P, 92); right(D.period.to.slice(0, 4), 92);
+  x.fillRect(P, 156, W - 2 * P, 10);
+  let y = wrap(deck.arch, 128, 900, P, 204, W - 2 * P, .98) + 22;
+  // badges: ink pills
+  let bx = P;
+  x.font = `800 36px ${F}`;
   for (const b of deck.bdg.slice(0, 5)) {
-    const w = x.measureText(b).width + 56;
-    if (bx + w > W - 80) { bx = 80; y += 86; }
-    x.globalAlpha = .2; x.beginPath(); x.roundRect(bx, y, w, 68, 34); x.fill(); x.globalAlpha = 1; x.fillText(b, bx + 28, y + 14); bx += w + 16;
+    const w = x.measureText(b).width + 52;
+    if (bx + w > W - P) { bx = P; y += 80; }
+    x.fillStyle = ink; x.beginPath(); x.roundRect(bx, y, w, 66, 33); x.fill();
+    x.fillStyle = bg; x.fillText(b, bx + 26, y + 14); bx += w + 14;
   }
-  y += deck.bdg.length ? 130 : 20;
-  const cells = summary(deck.M), cw = (W - 160 - 28) / 2, ch = Math.min(250, (H - y - 200) / Math.ceil(cells.length / 2) - 28);
+  x.fillStyle = ink;
+  y += deck.bdg.length ? 110 : 10;
+  // from the bottom up: the address bar, the dates, the activity skyline
+  const barH = 128, base = H - barH - 104, skyH = 150, skyTop = base - skyH;
+  // numbers: two columns, a rule over each
+  const cells = summary(deck.M), gap = 48, cw = (W - 2 * P - gap) / 2, rows = Math.ceil(cells.length / 2), rh = Math.min(214, (skyTop - 36 - y) / rows);
   cells.forEach((s, i) => {
-    const cx = 80 + (i % 2) * (cw + 28), cy = y + Math.floor(i / 2) * (ch + 28);
-    x.globalAlpha = .16; x.beginPath(); x.roundRect(cx, cy, cw, ch, 44); x.fill(); x.globalAlpha = 1;
-    let px = 84; x.font = `900 ${px}px ${F}`;
-    while (px > 40 && x.measureText(s[0]).width > cw - 72) { px -= 4; x.font = `900 ${px}px ${F}`; }
-    x.fillText(s[0], cx + 36, cy + 40);
-    x.globalAlpha = .85; x.font = `700 36px ${F}`; x.fillText(s[1], cx + 36, cy + ch - 84, cw - 72); x.globalAlpha = 1;
+    const cx = P + (i % 2) * (cw + gap), cy = y + Math.floor(i / 2) * rh;
+    x.fillRect(cx, cy, cw, 5);
+    let px = Math.min(88, rh - 84); x.font = `900 ${px}px ${F}`;
+    while (px > 40 && x.measureText(s[0]).width > cw) { px -= 4; x.font = `900 ${px}px ${F}`; }
+    x.fillText(s[0], cx, cy + 24);
+    x.globalAlpha = .75; x.font = `700 34px ${F}`; x.fillText(s[1], cx, cy + 30 + px, cw); x.globalAlpha = 1;
   });
-  x.globalAlpha = .8; x.font = `700 34px ${F}`;
-  x.fillText(`${day(D.period.from)} — ${day(D.period.to)}`, 80, H - 150);
-  x.globalAlpha = 1; x.font = `800 36px ${F}`; x.fillText('github.com/alllexey-dev/vibecoding-wrapped', 80, H - 100);
+  x.fillRect(P, skyTop - 36, W - 2 * P, 5);
+  const bw = (W - 2 * P) / deck.sky.length;
+  deck.sky.forEach((h, i) => { if (h) x.fillRect(P + i * bw, base - h * skyH, bw + .6, h * skyH); });
+  x.fillRect(P, base, W - 2 * P, 10);
+  x.font = `800 32px ${F}`;
+  x.fillText(`${day(D.period.from)} — ${day(D.period.to)}`.toUpperCase(), P, base + 34); right(deck.srcNames.toUpperCase(), base + 34);
+  x.fillRect(0, H - barH, W, barH);
+  x.fillStyle = bg;
+  let px = 40; x.font = `800 ${px}px ${F}`;
+  const repo = 'github.com/alllexey-dev/vibecoding-wrapped';
+  while (px > 24 && x.measureText(repo).width > W - 2 * P) { px -= 2; x.font = `800 ${px}px ${F}`; }
+  x.fillText(repo, P, H - barH + (barH - px) / 2 - 2);
   return c;
 }
 function savePicture(deck) {
