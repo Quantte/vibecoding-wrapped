@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Vibecoding Wrapped: local stats from Claude Code and Codex history.
+"""Vibecoding Wrapped: local stats from Claude Code, Codex and Antigravity history.
 
-Reads ~/.claude/projects (jsonl transcripts) and ~/.codex (sqlite indexes),
-aggregates everything in memory, writes one self-contained HTML page into the
+Reads ~/.claude/projects (jsonl transcripts), ~/.codex (sqlite indexes, rollouts)
+and ~/.gemini (Antigravity sqlite conversations), aggregates everything in memory, writes one self-contained HTML page into the
 current directory and opens it. Nothing leaves the machine, no dependencies
 beyond the standard library. The page template is embedded at the end of this file.
 
@@ -18,9 +18,12 @@ import json
 import multiprocessing
 import os
 import re
+import shutil
 import sqlite3
+import subprocess
 import sys
 import time
+import urllib.parse
 import webbrowser
 from datetime import date, datetime, timedelta
 
@@ -47,12 +50,132 @@ RE_SHELL_WRAP = re.compile(r'''^(?:/bin/|/usr/bin/)?(?:zsh|bash|sh) -l?c (['"])(
 SKIP_CMDS = {'cd', 'echo', 'true', 'false', 'then', 'do', 'done', 'fi', 'if', 'for', 'while', 'else',
              'export', 'set', 'time', 'sudo', 'exit', 'printf', 'test', 'in', 'local', 'return'}
 
+# API prices, $ per million tokens: prefix -> (input, cached input, cache write, output).
+PRICES = {
+    'claude-opus-5': (5, .5, 6.25, 25), 'claude-opus-5-5': (4, .2, 5, 20),
+    'claude-opus-4-8': (5, .5, 6.25, 25), 'claude-sonnet-5': (2, .2, 2.5, 10),
+    'claude-sonnet-5-5': (2, .1, 2.5, 10), 'claude-haiku-5-5': (.1, .01, .125, .5),
+    'claude-fable-5-2': (8, .2, 10, 40),
+    'gpt-5.5': (5, .5, 0, 30), 'gpt-5.6-sol': (5, .5, 6.25, 30), 'gpt-5.6-terra': (2, .2, 2.5, 12),
+    'gpt-6.1-sol': (2, .1, 2.5, 10), 'gpt-6.1-terra': (1, .05, 1.25, 5),
+    'gpt-6.2-sol': (2, .1, 2.5, 10), 'gpt-6.2-astra': (8, .4, 10, 40),
+    'gpt-6-astra': (10, 1, 12.5, 50), 'gpt-6-luna': (.1, .01, .125, .5),
+    'gpt-5.3-codex': (1.75, .175, 0, 14),
+    'gemini-4-neon': (3, .15, 0, 15), 'gemini-4-hydrogen': (1.5, .075, 0, 7.5),
+    'gemini-4-carbon': (4, .2, 0, 20), 'gemini-4-argon': (4, .2, 0, 20),
+    'gemini-3.8-flash': (.75, .075, 0, 3.75),
+}
+RE_MODEL_DATE = re.compile(r'-20\d{6}$')
+RE_MODEL_TAIL = re.compile(r'-tiered.*$|-(?:trial|low|high)$')
+
+
+def norm_model(m):
+    m = re.sub(r'^\[[^\]]*\]\s*', '', m.lower())
+    m = RE_MODEL_TAIL.sub('', RE_MODEL_DATE.sub('', m))
+    return RE_MODEL_TAIL.sub('', m)
+
+
+def price_of(model):
+    m = norm_model(model)
+    keys = [k for k in PRICES if m == k or m.startswith(k + '-')]
+    return PRICES[max(keys, key=len)] if keys else None
+
+
+def cost_usd(price, inp, cached, cw, out):
+    """inp is the uncached input; price per million tokens."""
+    return (inp * price[0] + cached * price[1] + cw * price[2] + out * price[3]) / 1e6
+
+
+def claude_usd(tokens, records):
+    """Raw model id -> [inp, out, cw, cr]. Models with cost-state records use their implied rate
+    per weighted token (forked sessions inherit running totals, so records can't be summed);
+    others fall back to PRICES, cache writes at 2x input (1h cache). -> (usd, unpriced tokens)."""
+    num, den = collections.Counter(), collections.Counter()
+    for r in records.values():
+        for model, (i, o, cw, cr, usd) in r['models'].items():
+            num[model] += usd
+            den[model] += i + 5 * o + 2 * cw + 0.1 * cr
+    usd = unpriced = 0
+    for model, (inp, out, cw, cr) in tokens.items():
+        p = price_of(model)
+        if den[model] > 0:
+            usd += (inp + 5 * out + 2 * cw + 0.1 * cr) * num[model] / den[model]
+        elif p:
+            usd += cost_usd(p[:2] + (2 * p[0],) + p[3:], inp, cr, cw, out)
+        else:
+            unpriced += inp + out + cw + cr
+    return usd, unpriced
+
 
 def parse_ts(s):
     try:
         return datetime.fromisoformat(s.replace('Z', '+00:00')).timestamp()
     except Exception:
         return None
+
+
+def pb_decode(buf):
+    """One protobuf level -> [(field, wiretype, value)], or None if it doesn't parse."""
+    out, i, n = [], 0, len(buf)
+
+    def varint(i):
+        v = shift = 0
+        while i < n:
+            b = buf[i]; i += 1
+            v |= (b & 0x7f) << shift
+            if not b & 0x80:
+                return v, i
+            shift += 7
+            if shift > 63:
+                break
+        return None, i
+
+    while i < n:
+        tag, i = varint(i)
+        if tag is None:
+            return None
+        field, wt = tag >> 3, tag & 7
+        if field == 0:
+            return None
+        if wt == 0:
+            v, i = varint(i)
+            if v is None:
+                return None
+        elif wt in (1, 5):
+            w = 8 if wt == 1 else 4
+            if i + w > n:
+                return None
+            v, i = int.from_bytes(buf[i:i + w], 'little'), i + w
+        elif wt == 2:
+            ln, i = varint(i)
+            if ln is None or i + ln > n:
+                return None
+            v, i = bytes(buf[i:i + ln]), i + ln
+        else:
+            return None
+        out.append((field, wt, v))
+    return out
+
+
+def pb_get(buf, *path):
+    """First occurrence of each field along path, descending into bytes; None if absent/undecodable."""
+    cur = buf
+    for f in path:
+        if not isinstance(cur, (bytes, bytearray)):
+            return None
+        msg = pb_decode(cur)
+        if msg is None:
+            return None
+        cur = next((v for fn, _, v in msg if fn == f), None)
+        if cur is None:
+            return None
+    return cur
+
+
+def pb_all(buf, field):
+    """All top-level values of a (repeated) field."""
+    msg = pb_decode(buf) if isinstance(buf, (bytes, bytearray)) else None
+    return [v for fn, _, v in msg if fn == field] if msg else []
 
 
 def clean_prompt(content):
@@ -234,7 +357,7 @@ def project_name(cwd):
         return 'arcadia'
     if p == HOME:
         return '~'
-    m = re.match(re.escape(HOME) + r'/(?:proj|projects|code|src|dev|work|IdeaProjects|Documents|Desktop|Downloads)/([^/]+)', p)
+    m = re.match(re.escape(HOME) + r'/(?:proj|projects|code|src|dev|work|IdeaProjects|Documents|Desktop|Downloads|Developer|Development|repos|git|workspace)/([^/]+)', p, re.I)
     if m:
         return m.group(1)
     m = re.match(re.escape(HOME) + r'/([^/]+)', p)
@@ -293,7 +416,7 @@ class Agg:
         self.tok = collections.Counter()          # in/out/cw/cr/think per source
         self.models = collections.defaultdict(lambda: [0, 0, 0, ''])   # tokens, output, msgs, src
         self.projects = collections.defaultdict(lambda: [0, 0, set()])  # tokens, prompts, sessions
-        self.days = collections.defaultdict(lambda: [0, 0, 0])          # claude tok, codex tok, prompts
+        self.days = collections.defaultdict(lambda: [0, 0, 0, 0])       # claude tok, codex tok, prompts, antigravity tok
         self.hours = [0] * 24
         self.weekdays = [0] * 7
         self.tools = collections.Counter()
@@ -304,6 +427,7 @@ class Agg:
         self.exts = collections.Counter()
         self.phrases = collections.Counter()
         self.c = collections.Counter()            # scalar counters
+        self.cost = collections.Counter()         # usd per source, estimated, unpriced_tokens
         self.longest_prompt = 0
         self.prompt_lens = []
 
@@ -394,7 +518,7 @@ def collect_claude(agg, root, jobs):
     print(file=sys.stderr)
 
     sess_tok, sess_cwd, sess_msgs = collections.Counter(), {}, collections.Counter()
-    all_w = collections.Counter()
+    tok_by_model = collections.defaultdict(lambda: [0, 0, 0, 0])
     avg_num, avg_den = collections.Counter(), collections.Counter()
     for v in msgs.values():
         if v[10] and v[9]:
@@ -425,7 +549,8 @@ def collect_claude(agg, root, jobs):
         sess_tok[sid] += total
         sess_cwd.setdefault(sid, cwd)
         sess_msgs[sid] += 1
-        all_w[model] += inp + 5 * out + 2 * cw + 0.1 * cr
+        t = tok_by_model[model]
+        t[0] += inp; t[1] += out; t[2] += cw; t[3] += cr
 
     for uid, (ts, nchar, nwords, flags, imgs, cwd, sid, short) in prompts.items():
         if agg.ok(ts):
@@ -456,18 +581,10 @@ def collect_claude(agg, root, jobs):
             agg.agents[detail] += 1
             agg.c['subagents'] += 1
 
-    # Cost at API prices. Claude Code logs a running dollar total per session, but those totals
-    # are inherited by forked sessions, so summing them double counts. Instead take the price per
-    # weighted token that those records imply for each model and apply it to the deduplicated
-    # tokens. Weights are the public price ratios: output 5x, 1h cache write 2x, cache read 0.1x.
-    rate_num, rate_den = collections.Counter(), collections.Counter()
-    for c in cost.values():
-        for model, (i, o, cw, cr, usd) in c['models'].items():
-            rate_num[model] += usd
-            rate_den[model] += i + 5 * o + 2 * cw + 0.1 * cr
-    rates = {m: rate_num[m] / rate_den[m] for m in rate_den if rate_den[m] > 0}
-    fallback = (sum(rate_num.values()) / sum(rate_den.values())) if sum(rate_den.values()) else 0
-    agg.c['usd'] = sum(w * rates.get(m, fallback) for m, w in all_w.items())
+    # Cost at API prices (see claude_usd).
+    usd, unpriced = claude_usd(tok_by_model, cost)
+    agg.cost['claude'] += usd
+    agg.cost['unpriced_tokens'] += unpriced
     sess_cost = {sid: c['usd'] for sid, c in cost.items() if sess_msgs[sid] >= 50}
 
     act = {sid: active_minutes(m) for sid, m in minutes.items() if sid in sess_tok}
@@ -499,7 +616,115 @@ def newest(pattern):
     return found[-1] if found else None
 
 
-def collect_codex(agg, root):
+try:
+    from compression import zstd as _zstd
+except ImportError:
+    _zstd = None
+
+
+def open_rollout(path):
+    """Lines of a Codex rollout (.jsonl or .jsonl.zst); None if unreadable."""
+    try:
+        if path.endswith('.zst'):
+            if _zstd:
+                with open(path, 'rb') as f:
+                    data = _zstd.decompress(f.read())
+            elif shutil.which('zstd'):
+                r = subprocess.run(['zstd', '-dc', path], capture_output=True, check=True)
+                data = r.stdout
+            else:
+                return None
+            return data.decode('utf-8', 'replace').splitlines()
+        with open(path, encoding='utf-8', errors='replace') as f:
+            return f.read().splitlines()
+    except Exception:
+        return None
+
+
+def _records(lines):
+    for ln in lines:
+        try:
+            o = json.loads(ln)
+        except Exception:
+            continue
+        if isinstance(o, dict) and isinstance(o.get('payload'), dict):
+            yield o, o['payload']
+
+
+def rollout_usage(lines, default_model):
+    """Own requests of a rollout: [(ts, model, input incl. cached, cached, output)].
+
+    token_usage_record entries are per request and deduplicated by response_id.
+    Otherwise increments of the cumulative token_count totals, so the base a
+    forked session inherits is not counted again."""
+    recs = list(_records(lines))
+    fields = ('input_tokens', 'cached_input_tokens', 'output_tokens')
+    use_records = any(o.get('type') == 'token_usage_record' for o, _ in recs)
+    model, out, seen, prev = default_model, [], set(), None
+    for o, p in recs:
+        t = o.get('type')
+        if t == 'turn_context':
+            model = p.get('model') or model
+            continue
+        ts = parse_ts(o.get('timestamp') or '') or 0.0
+        if use_records:
+            u = p.get('usage')
+            if t != 'token_usage_record' or not isinstance(u, dict):
+                continue
+            rid = p.get('response_id')
+            if rid is not None:
+                if rid in seen:
+                    continue
+                seen.add(rid)
+            d = [u.get(k) or 0 for k in fields]
+        elif t == 'event_msg' and p.get('type') == 'token_count' and p.get('info'):
+            tot = p['info'].get('total_token_usage') or {}
+            last = p['info'].get('last_token_usage') or {}
+            cur = [tot.get(k) or 0 for k in fields]
+            lst = [last.get(k) or 0 for k in fields]
+            if prev is None:
+                prev = [c - l for c, l in zip(cur, lst)]
+            if cur[0] + cur[2] < prev[0] + prev[2]:   # total went down: counter reset
+                d = lst
+            else:
+                d = [c - q for c, q in zip(cur, prev)]
+            prev = cur
+        else:
+            continue
+        if any(d):
+            out.append((ts, model, d[0], d[1], d[2]))
+    return out
+
+
+def rollout_meta(lines):
+    """{'id', 'cwd', 'ts'} from the session_meta record."""
+    for o, p in _records(lines):
+        if o.get('type') == 'session_meta':
+            return {'id': p.get('id'), 'cwd': p.get('cwd') or '', 'ts': parse_ts(p.get('timestamp') or '')}
+    return {'id': None, 'cwd': '', 'ts': None}
+
+
+def find_rollouts(root):
+    """thread id (last 36 chars of the file name) -> rollout path; .jsonl wins over .jsonl.zst."""
+    found = {}
+    for sub in ('sessions', 'archived_sessions'):
+        for ext in ('.jsonl', '.jsonl.zst'):
+            for path in glob.glob(os.path.join(root, sub, '**', '*' + ext), recursive=True):
+                found.setdefault(os.path.basename(path)[:-len(ext)][-36:], path)
+    return found
+
+
+def _scan_rollout(path):
+    """(thread id, meta, usage); meta and usage are None when the file could not be read."""
+    name = os.path.basename(path)
+    tid = name[:-4 if name.endswith('.zst') else None][:-6][-36:]
+    lines = open_rollout(path)
+    if lines is None:
+        return tid, None, None
+    return tid, rollout_meta(lines), rollout_usage(lines, '?')
+
+
+def collect_codex(agg, root, jobs):
     state, hist = newest(os.path.join(root, 'state_*.sqlite')), newest(os.path.join(root, 'thread_history_*.sqlite'))
     if not state:
         return False
@@ -577,14 +802,69 @@ def collect_codex(agg, root):
         if {'status', 'duration_ms', 'started_at'} <= tcols:
             for status, dur, started in db.execute('select status, duration_ms, started_at from thread_turns'):
                 ts = (started or 0) / (1000 if started and started > 1e11 else 1)
-                if ts and not agg.ok(ts):
+                if ts and not agg.ok(ts) or not ts and (agg.since is not None or agg.until is not None):
                     continue
                 agg.c['agent_minutes_codex'] += (dur or 0) / 60000
                 agg.c['interrupts'] += 1 if status == 'interrupted' else 0
         db.close()
 
-    for th in threads.values():
-        # Tokens are stored per thread; spread them over the days the thread was active.
+    rates, tot_usd, tot_tok = {}, 0.0, 0     # model -> [usd, tokens] over priced rollout requests
+    usage, skipped = {}, 0
+    paths = find_rollouts(root)
+    for tid, meta, use in pool_map(_scan_rollout, list(paths.values()), jobs):
+        if use is None:
+            skipped += 1 if paths.get(tid, '').endswith('.zst') else 0
+            continue
+        if tid not in threads:    # file without a database row: a subagent
+            ts = (use[0][0] if use else 0) or meta['ts'] or 0
+            threads[tid] = {'ts': ts, 'kind': 'sub', 'cwd': meta['cwd'], 'tokens': 0,
+                            'model': '?', 'days': collections.Counter()}
+        if use:
+            usage[tid] = use
+    agg.c['codex_archives_skipped'] += skipped
+
+    for tid, use in usage.items():
+        th, n, pr = threads[tid], 0, None
+        for ts, model, inp, cached, out in use:
+            ts = ts or th['ts']
+            if not ts:
+                continue
+            model = th['model'] if model == '?' else model
+            price = price_of(model)
+            if price:    # rates cover every readable request, whatever the period
+                usd = cost_usd(price, inp - cached, cached, 0, out)
+                r = rates.setdefault(model, [0.0, 0])
+                r[0] += usd; r[1] += inp + out
+                tot_usd += usd; tot_tok += inp + out
+            if not agg.ok(ts):
+                continue
+            if pr is None:
+                pr = agg.projects[project_name(th['cwd'])]
+            agg.days[day_of(ts)[0]][1] += inp + out
+            agg.tok['codex'] += inp + out
+            mm = agg.models[model]
+            mm[0] += inp + out; mm[1] += out; mm[2] += 1; mm[3] = 'codex'
+            pr[0] += inp + out
+            n += 1
+            if price:
+                agg.cost['codex'] += usd
+            else:
+                agg.cost['unpriced_tokens'] += inp + out
+        if n:
+            agg.c['codex_measured'] += 1
+            agg.c['threads_codex_' + th['kind']] += 1
+            if th['kind'] == 'user':
+                pr[2].add(tid)
+
+    for tid, th in threads.items():
+        if tid in usage:
+            continue
+        if th['kind'] == 'sub':
+            if th['ts'] and agg.ok(th['ts']):
+                agg.c['codex_subagents_unmeasured'] += 1
+                agg.c['threads_codex_sub'] += 1
+            continue
+        # No rollout: tokens are stored per thread; spread them over the days the thread was active.
         spread = th['days'] or collections.Counter({day_of(th['ts'])[0]: 1}) if th['ts'] else None
         if not spread:
             continue
@@ -598,14 +878,158 @@ def collect_codex(agg, root):
             counted += part
         if not counted:
             continue
-        agg.tok['codex'] += counted
+        agg.c['codex_estimated'] += 1
         agg.c['threads_codex_' + th['kind']] += 1
+        agg.tok['codex'] += counted
         mm = agg.models[th['model']]
         mm[0] += counted; mm[2] += 1; mm[3] = 'codex'
         pr = agg.projects[project_name(th['cwd'])]
         pr[0] += counted
         if th['kind'] == 'user':
-            pr[2].add(id(th))
+            pr[2].add(tid)
+        r = rates.get(th['model']) or ([tot_usd, tot_tok] if tot_tok else None)
+        if price_of(th['model']) and r and r[1]:
+            usd = counted * r[0] / r[1]
+            agg.cost['codex'] += usd
+            agg.cost['estimated'] += usd
+        else:
+            agg.cost['unpriced_tokens'] += counted
+    return True
+
+
+def _pb_time(buf):
+    """{1: seconds, 2: nanos} message -> float seconds, or None."""
+    sec = pb_get(buf, 1)
+    if not isinstance(sec, int):
+        return None
+    nanos = pb_get(buf, 2)
+    return sec + (nanos / 1e9 if isinstance(nanos, int) else 0)
+
+
+def _pb_usage(u):
+    """usage message -> (1, 2, 3, 5, 9, 10) integers (0 when absent)."""
+    m = pb_decode(u) if isinstance(u, (bytes, bytearray)) else None
+    d = {f: v for f, _, v in m or () if isinstance(v, int)}
+    return tuple(d.get(f, 0) for f in (1, 2, 3, 5, 9, 10))
+
+
+def _pb_text(b):
+    return b.decode('utf-8', 'replace') if isinstance(b, (bytes, bytearray)) else ''
+
+
+def scan_antigravity_db(path):
+    """One conversation database -> {'cid', 'cwd', 'created', 'gens', 'steps'}, or None if unreadable."""
+    cid = os.path.basename(path)[:-3]
+    try:
+        db = sqlite3.connect(f'file:{path}?mode=ro', uri=True)
+        try:
+            gen_rows = db.execute('select data from gen_metadata order by idx').fetchall()
+            step_rows = db.execute('select step_type, metadata, step_payload from steps order by idx').fetchall()
+            try:
+                blob = db.execute('select data from trajectory_metadata_blob limit 1').fetchone()
+            except sqlite3.Error:
+                blob = None
+        finally:
+            db.close()
+    except sqlite3.Error:
+        return None
+    cwd = _pb_text(pb_get(blob[0], 1, 1)) if blob else ''
+    if cwd.startswith('file://'):
+        cwd = urllib.parse.unquote(cwd[7:])
+    created = (blob and _pb_time(pb_get(blob[0], 2))) or 0
+
+    steps, step_time = [], {}
+    for typ, meta, pay in step_rows:
+        ts = _pb_time(pb_get(meta, 1)) or 0
+        sid = _pb_text(pb_get(meta, 35)) or None
+        text, calls = None, []
+        if typ == 14:
+            body = pb_get(pay, 19)
+            parts = [_pb_text(pb_get(pay, 19, 2))]
+            parts += [_pb_text(pb_get(it, 1)) for it in pb_all(body, 3)]
+            text = RE_REMINDER.sub('', '\n'.join(p for p in parts if p)).strip()
+        elif typ == 15:
+            step_time.setdefault(_pb_usage(pb_get(meta, 9)), ts)
+            for it in pb_all(pb_get(pay, 20), 7):
+                calls.append((_pb_text(pb_get(it, 2)), _pb_text(pb_get(it, 3))))
+        steps.append((sid, ts, typ, text, calls))
+
+    gens, prev = [], created
+    for (data,) in gen_rows:
+        use = _pb_usage(pb_get(data, 1, 4))
+        rid = None
+        for kv in pb_all(pb_get(data, 1), 20):
+            if _pb_text(pb_get(kv, 1)) == 'request_id':
+                rid = _pb_text(pb_get(kv, 2)) or None
+        ts = step_time.get(use) or prev
+        prev = ts
+        gens.append((rid, ts, _pb_text(pb_get(data, 1, 19)) or '?', use[1], use[3], use[2], use[4]))
+    return {'cid': cid, 'cwd': cwd, 'created': created, 'gens': gens, 'steps': steps}
+
+
+def collect_antigravity(agg, root):
+    paths = sorted(glob.glob(os.path.join(root, 'antigravity*', 'conversations', '*.db')))
+    if not paths:
+        return False
+    best = {}
+    # Serial on purpose: on macOS Python 3.9 a forked child that opens sqlite after the parent did crashes and hangs the pool.
+    for conv in map(scan_antigravity_db, paths):
+        if conv and (conv['cid'] not in best or len(conv['gens']) > len(best[conv['cid']]['gens'])):
+            best[conv['cid']] = conv
+    seen_req, seen_step = set(), set()
+    for conv in sorted(best.values(), key=lambda c: (c['created'], c['cid'])):
+        cid, pr = conv['cid'], None
+        mins, active = set(), False
+        for rid, ts, model, inp, cached, out, think in conv['gens']:
+            if rid is not None:
+                if rid in seen_req:
+                    continue
+                seen_req.add(rid)
+            ts = ts or conv['created']
+            if not ts or not agg.ok(ts):
+                continue
+            model, n = norm_model(model), inp + cached + out
+            if pr is None:
+                pr = agg.projects[project_name(conv['cwd'])]
+            agg.days[day_of(ts)[0]][3] += n
+            agg.tok['antigravity'] += n
+            agg.tok['thinking'] += think
+            mm = agg.models[model]
+            mm[0] += n; mm[1] += out; mm[2] += 1; mm[3] = 'antigravity'
+            pr[0] += n
+            price = price_of(model)
+            if price:
+                agg.cost['antigravity'] += cost_usd(price, inp, cached, 0, out)
+            else:
+                agg.cost['unpriced_tokens'] += n
+            mins.add(int(ts // 60)); active = True
+        for sid, ts, typ, text, calls in conv['steps']:
+            if sid is not None:
+                if sid in seen_step:
+                    continue
+                seen_step.add(sid)
+            ts = ts or conv['created']
+            if not ts or not agg.ok(ts):
+                continue
+            mins.add(int(ts // 60))
+            if typ == 14 and text:
+                short = text.lower().strip(' .!?') if len(text) <= 32 else None
+                agg.prompt(ts, len(text), prompt_flags(text), 0, conv['cwd'], short, 'antigravity')
+                active = True
+            for name, args in calls:
+                agg.tools[name + ' (Antigravity)'] += 1
+                agg.c['tool_calls'] += 1
+                if name == 'run_command':
+                    try:
+                        cmd = json.loads(args).get('CommandLine')
+                    except (ValueError, AttributeError):
+                        cmd = None
+                    if isinstance(cmd, str):
+                        agg.shell(cmd, True)
+        if active:
+            agg.c['sessions_antigravity'] += 1
+            agg.projects[project_name(conv['cwd'])][2].add(cid)
+        agg.c['agent_minutes_antigravity'] += active_minutes(mins) if mins else 0
     return True
 
 
@@ -627,27 +1051,30 @@ def build(args):
     since = time.mktime(time.strptime(args.since, '%Y-%m-%d')) if args.since else None
     until = time.mktime(time.strptime(args.until, '%Y-%m-%d')) + 86400 if args.until else None
     agg = Agg(since, until)
-    records, has_claude, has_codex = {}, False, False
+    records, has_claude, has_codex, has_ag = {}, False, False, False
     if not args.no_claude and os.path.isdir(args.claude_dir):
         records = collect_claude(agg, args.claude_dir, args.jobs)
         has_claude = agg.tok['claude'] > 0
     if not args.no_codex and os.path.isdir(args.codex_dir):
         print('  Codex: читаю sqlite', file=sys.stderr)
-        has_codex = collect_codex(agg, args.codex_dir) and agg.tok['codex'] > 0
+        has_codex = collect_codex(agg, args.codex_dir, args.jobs) and agg.tok['codex'] > 0
+    if not args.no_antigravity and os.path.isdir(args.antigravity_dir):
+        print('  Antigravity: читаю sqlite', file=sys.stderr)
+        has_ag = collect_antigravity(agg, args.antigravity_dir) and agg.tok['antigravity'] > 0
 
     days = {d: v for d, v in sorted(agg.days.items()) if any(v)}
     if not days:
-        sys.exit('Данных не нашлось: проверь --claude-dir / --codex-dir и период.')
-    busiest = max(days, key=lambda d: days[d][0] + days[d][1])
+        sys.exit('Данных не нашлось: проверь --claude-dir / --codex-dir / --antigravity-dir и период.')
+    busiest = max(days, key=lambda d: days[d][0] + days[d][1] + days[d][3])
     chatty = max(days, key=lambda d: days[d][2])
     top = lambda counter, n: [[k, v] for k, v in counter.most_common(n)]
     c = agg.c
     return {
         'generated': datetime.now().isoformat(timespec='minutes'),
         'period': {'from': min(days), 'to': max(days), 'active_days': len(days)},
-        'sources': {'claude': has_claude, 'codex': has_codex},
-        'tokens': {'total': agg.tok['claude'] + agg.tok['codex'], 'claude': agg.tok['claude'],
-                   'codex': agg.tok['codex'], 'input': agg.tok['input'], 'output': agg.tok['output'],
+        'sources': {'claude': has_claude, 'codex': has_codex, 'antigravity': has_ag},
+        'tokens': {'total': agg.tok['claude'] + agg.tok['codex'] + agg.tok['antigravity'], 'claude': agg.tok['claude'],
+                   'codex': agg.tok['codex'], 'antigravity': agg.tok['antigravity'], 'input': agg.tok['input'], 'output': agg.tok['output'],
                    'cache_write': agg.tok['cache_write'], 'cache_read': agg.tok['cache_read'],
                    'thinking': agg.tok['thinking'], 'output_imputed': agg.tok['output_imputed']},
         'claude': {'sessions': c['sessions_claude'], 'messages': c['messages_claude'],
@@ -655,8 +1082,16 @@ def build(args):
                    'agent_hours': round(c['agent_minutes_claude'] / 60, 1)},
         'codex': {'threads': c['threads_codex_user'], 'subagents': c['threads_codex_sub'],
                   'guardians': c['threads_codex_guardian'], 'prompts': c['prompts_codex'],
-                  'agent_hours': round(c['agent_minutes_codex'] / 60, 1)},
-        'cost': {'usd': round(c['usd'], 2)},
+                  'agent_hours': round(c['agent_minutes_codex'] / 60, 1),
+                  'measured_threads': c['codex_measured'], 'estimated_threads': c['codex_estimated'],
+                  'subagents_unmeasured': c['codex_subagents_unmeasured'],
+                  'archives_skipped': c['codex_archives_skipped']},
+        'antigravity': {'sessions': c['sessions_antigravity'], 'prompts': c['prompts_antigravity'],
+                        'agent_hours': round(c['agent_minutes_antigravity'] / 60, 1)},
+        'cost': {'usd': round(sum(agg.cost[k] for k in ('claude', 'codex', 'antigravity')), 2),
+                 'by_source': {k: round(agg.cost[k], 2) for k in ('claude', 'codex', 'antigravity')},
+                 'estimated_usd': round(agg.cost['estimated'], 2),
+                 'unpriced_tokens': agg.cost['unpriced_tokens']},
         'models': sorted(([k, v[0], v[1], v[2], v[3]] for k, v in agg.models.items()), key=lambda x: -x[1])[:8],
         'projects': sorted(([k, v[0], v[1], len(v[2])] for k, v in agg.projects.items()), key=lambda x: -x[1])[:8],
         'project_count': len(agg.projects),
@@ -665,7 +1100,7 @@ def build(args):
         'days': {d: v for d, v in days.items()},
         'hours': agg.hours, 'weekdays': agg.weekdays,
         'streak': streak(d for d, v in days.items() if v[2]),
-        'busiest_day': {'date': busiest, 'tokens': days[busiest][0] + days[busiest][1]},
+        'busiest_day': {'date': busiest, 'tokens': days[busiest][0] + days[busiest][1] + days[busiest][3]},
         'chattiest_day': {'date': chatty, 'prompts': days[chatty][2]},
         'tools': top(agg.tools, 10), 'tool_calls': c['tool_calls'], 'tool_errors': c['tool_errors'],
         'bash': top(agg.bash, 14), 'mcp': top(agg.mcp, 8), 'skills': top(agg.skills, 8),
@@ -686,13 +1121,15 @@ def build(args):
 
 
 def main():
-    ap = argparse.ArgumentParser(prog='wrapped.py', description='Vibecoding Wrapped: статистика из локальной истории Claude Code и Codex')
+    ap = argparse.ArgumentParser(prog='wrapped.py', description='Vibecoding Wrapped: статистика из локальной истории Claude Code, Codex и Antigravity')
     ap.add_argument('--claude-dir', default=os.path.join(HOME, '.claude', 'projects'))
     ap.add_argument('--codex-dir', default=os.path.join(HOME, '.codex'))
+    ap.add_argument('--antigravity-dir', default=os.path.join(HOME, '.gemini'))
     ap.add_argument('--since', help='с какой даты считать, YYYY-MM-DD')
     ap.add_argument('--until', help='по какую дату включительно, YYYY-MM-DD')
     ap.add_argument('--no-claude', action='store_true')
     ap.add_argument('--no-codex', action='store_true')
+    ap.add_argument('--no-antigravity', action='store_true')
     ap.add_argument('--out', default='wrapped.html', help='куда писать страницу (по умолчанию ./wrapped.html)')
     ap.add_argument('--no-open', action='store_true', help='не открывать страницу в браузере')
     ap.add_argument('--json', help='дополнительно сохранить сырые цифры в JSON')
@@ -781,7 +1218,7 @@ TEMPLATE = r'''<!doctype html>
   .wide .fin .card .foot { font-size: calc(2.9 * var(--u)); }
   .wide .fin .btns { flex-direction: column; }
   .wide .slide.bleed { flex-direction: row; padding: 0; }
-  .wide .half, .wide .half:first-child, .wide .half:last-child { padding: 0 calc(12 * var(--u)); }
+  .wide .half, .wide .tease + .half, .wide .half:last-child { padding: 0 calc(12 * var(--u)); }
 
   /* entrance animations for pieces of a slide; --d is the delay */
   .a { animation: .7s cubic-bezier(.2,.8,.2,1) both; animation-delay: var(--d, 0s); }
@@ -870,10 +1307,11 @@ TEMPLATE = r'''<!doctype html>
 
   /* two sources fighting for the screen */
   .slide.bleed { padding: 0; justify-content: stretch; }
-  .half { flex: 1 1 0; min-height: 0; padding: 0 calc(8 * var(--u)); display: flex; flex-direction: column; justify-content: center; overflow: hidden;
+  .half { flex: 1 1 0; min-height: 0; padding: calc(3 * var(--u)) calc(8 * var(--u)); display: flex; flex-direction: column; justify-content: center; overflow: hidden;
           animation: halfgrow 1.5s cubic-bezier(.3,.9,.2,1) both; animation-delay: 2.6s; }
-  .half:first-child { padding-top: calc(9 * var(--u)); }
-  .half:last-child { padding-bottom: calc(9 * var(--u)); }
+  .tease + .half { padding-top: calc(14 * var(--u)); } /* clear the progress bar and layout switch */
+  .half:last-child { padding-bottom: calc(12 * var(--u)); } /* clear the repo badge */
+  .stage:not(.wide) .half { min-height: min-content; } /* stacked: a small share still keeps room for its text */
   .half.win { background: var(--ac); color: var(--on); }
   @keyframes halfgrow { from { flex-grow: 1; } to { flex-grow: var(--grow); } }
   .half .pc { font-size: calc(22 * var(--u)); font-weight: 900; letter-spacing: -.06em; line-height: .9; }
@@ -1047,6 +1485,8 @@ function ranked(rows, d, fmt, tag) {
   }).join('') + '</div>';
 }
 
+const SRC = [['claude', 'Claude Code'], ['codex', 'Codex'], ['antigravity', 'Antigravity']];
+
 // everything the branches look at, computed once
 function metrics() {
   const P = D.prompts, tk = D.tokens, h = D.hours, n = P.count || 0, M = {};
@@ -1065,8 +1505,8 @@ function metrics() {
   M.both = D.sources.claude && D.sources.codex && M.codex >= .03 && M.codex <= .97;
   M.commits = D.git.commits_git + D.git.commits_arc;
   M.commitsPerDay = share(M.commits, D.period.active_days);
-  M.hours = D.claude.agent_hours + D.codex.agent_hours;
-  M.sessions = D.claude.sessions + D.codex.threads;
+  M.hours = D.claude.agent_hours + D.codex.agent_hours + D.antigravity.agent_hours;
+  M.sessions = D.claude.sessions + D.codex.threads + D.antigravity.sessions;
   M.swearRate = share(P.swear_prompts, n);
   M.thanksRate = share(P.thanks, n);
   M.stopRate = share(P.interrupts, n);
@@ -1123,7 +1563,7 @@ function build() {
   const S = [], M = metrics(), tk = D.tokens, P = D.prompts, yr = D.period.to.slice(0, 4);
   const [arch, archWhy] = archetype(M), bdg = badges(M);
   const push = s => { if (s) S.push(s); };
-  const srcNames = [D.sources.claude && 'Claude Code', D.sources.codex && 'Codex'].filter(Boolean).join(' и ');
+  const srcNames = SRC.filter(s => D.sources[s[0]]).map(s => s[1]).join(', ').replace(/, ([^,]*)$/, ' и $1');
 
   push({theme: 'ink', motif: 'rings', dur: 7, html: `
     ${A('rise', .2, `${day(D.period.from)} — ${day(D.period.to)} ${yr}`, 'kicker')}
@@ -1138,11 +1578,11 @@ function build() {
     let weeks = Math.ceil((to - start) / 6048e5 + .01);
     if (weeks > 53) { start = new Date(to); start.setDate(start.getDate() - (start.getDay() + 6) % 7 - 52 * 7); weeks = 53; }
     const gap = weeks > 30 ? .5 : .9, cellSize = Math.min(4.4, (84 - (weeks - 1) * gap) / weeks);
-    const vmax = Math.log1p(Math.max(...Object.values(D.days).map(v => v[0] + v[1]), 1));
+    const vmax = Math.log1p(Math.max(...Object.values(D.days).map(v => v[0] + v[1] + (v[3] || 0)), 1));
     let cal = '', i = 0;
     for (const d = new Date(start); d <= to; d.setDate(d.getDate() + 1), i++) {
       const key = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
-      const v = D.days[key] ? D.days[key][0] + D.days[key][1] : 0;
+      const v = D.days[key] ? D.days[key][0] + D.days[key][1] + (D.days[key][3] || 0) : 0;
       cal += d < from ? '<i style="visibility:hidden"></i>' : v ? `<i style="--i:${i};--o:${(.22 + .78 * Math.pow(Math.log1p(v) / vmax, 4)).toFixed(2)}"></i>` : `<i class="none" style="--i:${i}"></i>`;
     }
     const st = D.streak, alive = st.to === D.period.to;
@@ -1167,10 +1607,13 @@ function build() {
     const [n, unit] = huge(tk.total, 2.1);
     const shade = p => `color-mix(in srgb, var(--fg) ${p}%, transparent)`;
     const segs = [['Чтение кэша', tk.cache_read, shade(100)], ['Запись в кэш', tk.cache_write, shade(62)],
-                  ['Ответы и ввод', tk.output + tk.input, shade(38)], ['Codex', tk.codex, shade(20)]].filter(s => s[1] > 0);
+                  ['Ответы и ввод', tk.output + tk.input, shade(38)], ['Codex', tk.codex, shade(20)], ['Antigravity', tk.antigravity, shade(10)]].filter(s => s[1] > 0);
     const books = tk.output / 1.3e6;
     const wrote = !tk.output ? '' : books >= 1.5 ? `Сами модели написали <b>${big(tk.output)}</b>: это примерно ${cnt(books, ['«Война и мир»', '«Войны и мира»', '«Войн и миров»'])}.`
       : `Сами модели написали <b>${big(tk.output)}</b>: это примерно ${cnt(Math.max(1, tk.output / 700), ['страница', 'страницы', 'страниц'])} текста.`;
+    const um = D.codex.subagents_unmeasured, sk = D.codex.archives_skipped;
+    const gaps = [um ? `Не учтены сабагенты Codex без записей: ${int(um)}.` : '',
+                  sk ? `${cnt(sk, ['архив Codex', 'архива Codex', 'архивов Codex'])} не удалось прочитать: поставь zstd (brew install zstd) или запусти на Python 3.14+.` : ''].filter(Boolean).join(' ');
     push({word: 'TOKENS', dur: 10, html: `
       ${tease(tier(tk.total, [[1e7, 'Ты только разогреваешься.'], [1e9, 'Агенты не скучали.'], [1e10, 'Счётчик токенов просил пощады.'], [Infinity, 'Где-то вздохнул один дата-центр.']]))}
       ${A('rise', 2, 'Через твои сессии прошло', 'kicker')}
@@ -1180,20 +1623,29 @@ function build() {
       <!--split-->
       ${segs.length > 1 ? `<div class="a wipe seg" style="--d:3.4s">${segs.map(s => `<i style="--f:${s[1]};background:${s[2]}"></i>`).join('')}</div>
       <div class="a rise legend" style="--d:3.7s">${segs.map(s => `<span style="--c:${s[2]}">${s[0]} · ${big(s[1])}</span>`).join('')}</div>` : ''}
-      ${wrote ? A('rise', 4.2, wrote, M.cache >= .5 ? 'note' : 'lead') : ''}`});
+      ${wrote ? A('rise', 4.2, wrote, M.cache >= .5 ? 'note' : 'lead') : ''}
+      ${gaps ? A('rise', 4.6, gaps, 'note') : ''}`});
   }
 
-  // Claude Code vs Codex, only when both took a real part
-  if (M.both) {
-    const cl = 1 - M.codex, balanced = Math.min(cl, M.codex) >= .35, clWin = cl >= M.codex;
-    const grow = s => Math.min(.62, Math.max(.38, s)).toFixed(2);
-    const half = (name, s, win, rows) => `<div class="half${win ? ' win' : ''}" style="--grow:${grow(s)}">
-      ${A('rise', 2.1, name, 'who')}<div class="a slam pc" style="--d:2.3s">${up(Math.round(s * 100), 2.3)}%</div>${A('rise', 2.9, rows.join('<br>'), 'more')}</div>`;
-    push({word: 'VERSUS', cls: 'bleed', motif: 'none', dur: 9, html: `
-      ${tease(balanced ? 'Один агент хорошо. А два?' : 'У тебя есть любимчик.')}
-      ${half('Claude Code', cl, clWin, [`${big(tk.claude)} токенов`, `${cnt(D.claude.sessions, ['сессия', 'сессии', 'сессий'])}, ${cnt(D.claude.prompts, ['промпт', 'промпта', 'промптов'])}`])}
-      ${half('Codex', M.codex, !clWin, [`${big(tk.codex)} токенов`, `${cnt(D.codex.threads, ['тред', 'треда', 'тредов'])}, ${cnt(D.codex.prompts, ['промпт', 'промпта', 'промптов'])}`,
-        balanced ? 'Сидишь на двух стульях, и на обоих удобно.' : clWin ? 'Codex на подхвате.' : 'Claude Code на подхвате.'])}`});
+  // who took the screen: every source with a real share gets a column
+  {
+    const info = {claude: [D.claude.sessions, ['сессия', 'сессии', 'сессий'], D.claude.prompts], codex: [D.codex.threads, ['тред', 'треда', 'тредов'], D.codex.prompts],
+                  antigravity: [D.antigravity.sessions, ['сессия', 'сессии', 'сессий'], D.antigravity.prompts]};
+    const all = SRC.filter(s => D.sources[s[0]]).map(s => ({k: s[0], name: s[1], tok: tk[s[0]], sh: share(tk[s[0]], tk.total)}));
+    const cols = all.filter(c => c.sh >= .03), small = all.filter(c => c.tok > 0 && c.sh < .03);
+    if (cols.length >= 2 && cols.every(c => c.sh <= .97)) {
+      const top = Math.max(...cols.map(c => c.sh)), balanced = cols.length === 2 && Math.min(cols[0].sh, cols[1].sh) >= .35;
+      const grow = s => Math.min(.62, Math.max(.3, s)).toFixed(2);
+      const half = (c, rows, extra) => `<div class="half${c.sh === top ? ' win' : ''}" style="--grow:${grow(c.sh)}">
+        ${A('rise', 2.1, c.name, 'who')}<div class="a slam pc" style="--d:2.3s">${up(Math.round(c.sh * 100), 2.3)}%</div>${A('rise', 2.9, rows.join('<br>'), 'more')}${extra || ''}</div>`;
+      const rowsOf = c => [`${big(c.tok)} токенов`, `${cnt(info[c.k][0], info[c.k][1])}, ${cnt(info[c.k][2], ['промпт', 'промпта', 'промптов'])}`];
+      const loser = cols.find(c => c.sh !== top);
+      const remark = cols.length > 2 ? 'Три агента, и все при деле.' : balanced ? 'Сидишь на двух стульях, и на обоих удобно.' : `${loser.name} на подхвате.`;
+      const tail = small.length ? A('rise', 3.3, `Ещё ${small.map(c => `${c.name}: ${big(c.tok)} токенов`).join(', ')}, но это меньше 3%.`, 'note') : '';
+      push({word: 'VERSUS', cls: 'bleed', motif: 'none', dur: 9, html: `
+        ${tease(cols.length > 2 ? 'Агентов у тебя больше одного.' : balanced ? 'Один агент хорошо. А два?' : 'У тебя есть любимчик.')}
+        ${cols.map((c, i) => half(c, i === cols.length - 1 ? rowsOf(c).concat(remark) : rowsOf(c), i === cols.length - 1 ? tail : '')).join('')}`});
+    }
   }
 
   // models
@@ -1205,7 +1657,7 @@ function build() {
       ${nameBig(m0[0], 2 + rows.length * .42 + .3)}
       ${A('rise', 2.6 + rows.length * .42, `<b>${pct(m0[1], tk.total)}%</b> всех токенов. ${D.model_count > 1 ? `Всего моделей: ${int(D.model_count)}.` : ''}`, 'lead')}
       <!--split-->
-      ${rows.length > 1 ? ranked(rows, 2.2, r => pct(r[1], tk.total) + '%', r => M.both ? (r[4] === 'codex' ? 'Codex' : 'Claude') : '') : A('rise', 3.4, 'Другим моделям шанса не дали.', 'note')}`});
+      ${rows.length > 1 ? ranked(rows, 2.2, r => pct(r[1], tk.total) + '%', r => (SRC.filter(s => D.sources[s[0]]).length > 1 ? (SRC.find(s => s[0] === r[4]) || ['', ''])[1] : '')) : A('rise', 3.4, 'Другим моделям шанса не дали.', 'note')}`});
   }
 
   // projects
@@ -1346,14 +1798,18 @@ function build() {
   if (D.cost.usd >= 1) {
     const c = D.cost.usd, [n, ] = huge(c, 2.1, '$', true);
     const lines = [`Примерно <b>${usd(c / D.period.active_days)}</b> за каждый активный день.`];
-    if (D.claude.prompts) lines.push(`Один твой промпт в среднем тянул на <b>${usd(c / D.claude.prompts)}</b>.`);
+    if (D.prompts.count) lines.push(`Один твой промпт в среднем тянул на <b>${usd(c / D.prompts.count)}</b>.`);
+    const parts = SRC.filter(s => D.cost.by_source[s[0]] >= 1).map(s => `${s[1]} ${usd(D.cost.by_source[s[0]])}`);
+    const est = D.cost.estimated_usd, unp = D.cost.unpriced_tokens;
+    const caveats = [est >= 1 && pct(est, c) >= 1 ? `Около ${pct(est, c)}% суммы прикинуто по общим итогам тредов` : '', unp >= 1e6 ? `${big(unp)} токенов у моделей без известной цены в сумму не вошли` : ''].filter(Boolean);
     push({word: 'MONEY', html: `
       ${tease(tier(c, [[100, 'Счёт вышел скромный.'], [2000, 'А теперь о деньгах.'], [20000, 'Сядь, если стоишь.'], [Infinity, 'Финдиректору это лучше не показывать.']]))}
       ${A('rise', 2, 'По ценам API это стоило бы', 'kicker')}
       ${n}
       ${A('rise', 2.8, lines.join(' '), 'lead')}
       ${c >= 400 ? A('rise', 3.4, `Или ${cnt(c / 200, ['месяц', 'месяца', 'месяцев'])} подписки за $200.`, 'lead') : ''}
-      ${A('rise', 4, `Только Claude Code${D.sources.codex ? ', Codex стоимость не записывает' : ''}. Это оценка по токенам и тарифам из логов, на подписке столько не платят.`, 'note')}`});
+      ${parts.length > 1 ? A('rise', 3.7, parts.join(' · '), 'note') : ''}
+      ${A('rise', 4, `${caveats.length ? caveats.join('. ') + '. ' : ''}Это оценка по токенам и тарифам, на подписке столько не платят.`, 'note')}`});
   }
 
   // the reveal
@@ -1435,10 +1891,11 @@ function bgHtml(s) {
 function skyline() {
   const to = new Date(D.period.to + 'T12:00'), d = new Date(D.period.from + 'T12:00'), out = [];
   if ((to - d) / 864e5 > 365) { d.setTime(to.getTime()); d.setDate(d.getDate() - 365); }
-  const mx = Math.max(...Object.values(D.days).map(v => v[0] + v[1]), 1);
+  const mx = Math.max(...Object.values(D.days).map(v => v[0] + v[1] + (v[3] || 0)), 1);
   for (; d <= to; d.setDate(d.getDate() + 1)) {
     const v = D.days[d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0')];
-    out.push(v && v[0] + v[1] ? Math.max(.1, Math.sqrt((v[0] + v[1]) / mx)) : 0);
+    const t = v ? v[0] + v[1] + (v[3] || 0) : 0;
+    out.push(t ? Math.max(.1, Math.sqrt(t / mx)) : 0);
   }
   return out;
 }
